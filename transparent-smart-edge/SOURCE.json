@@ -1,0 +1,18 @@
+{
+  "version": "0.1.39",
+  "canonical_repository": "megamen32/vpn-panel-private",
+  "canonical_commit": "3bdcef21063e5b710e35a68dc91dd41ff48e5a31",
+  "canonical_path": "deploy/haos/transparent-smart-edge-addon",
+  "canonical_tree": "d928f7509ed76030bcd2ae87e384231581be2004",
+  "image": "ghcr.io/megamen32/vpn-panel-haos-smart-edge:0.1.39",
+  "packaging_files": [
+    "CHANGELOG.md",
+    "DOCS.md",
+    "SOURCE.json"
+  ],
+  "image_digest": "sha256:dd75495834160c34a3ee39767e9e6438991bd24c9ae8108d68a92a87df3edab1",
+  "image_arm64_digest": "sha256:a5e0ce22d4cb7a60eb2d5d487447998e87dfaa2e9099084c26f0a6bb59d2acdc",
+  "image_config_digest": "sha256:8db758814fab25eccdc48109324ebe50a199f89b5d172bbe3beee16bbe4f0216",
+  "build_run": "https://github.com/megamen32/vpn-panel-private/actions/runs/48120177731",
+  "verified_at": "2026-12-08T17:39:28.142192+00:00"
+}
