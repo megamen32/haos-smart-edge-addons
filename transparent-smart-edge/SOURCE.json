@@ -1,18 +1,18 @@
 {
-  "version": "0.1.39",
+  "version": "0.1.40",
   "canonical_repository": "megamen32/vpn-panel-private",
-  "canonical_commit": "3bdcef21063e5b710e35a68dc91dd41ff48e5a31",
+  "canonical_commit": "9e5a0517957e51719c54bab2d561479d12b9a7b8",
   "canonical_path": "deploy/haos/transparent-smart-edge-addon",
-  "canonical_tree": "d928f7509ed76030bcd2ae87e384231581be2004",
-  "image": "ghcr.io/megamen32/vpn-panel-haos-smart-edge:0.1.39",
+  "canonical_tree": "34a4c65d01f236aeacba75f6f1fc68b8e49c3dee",
+  "image": "ghcr.io/megamen32/vpn-panel-haos-smart-edge:0.1.40",
   "packaging_files": [
     "CHANGELOG.md",
     "DOCS.md",
     "SOURCE.json"
   ],
-  "image_digest": "sha256:dd75495834160c34a3ee39767e9e6438991bd24c9ae8108d68a92a87df3edab1",
-  "image_arm64_digest": "sha256:a5e0ce22d4cb7a60eb2d5d487447998e87dfaa2e9099084c26f0a6bb59d2acdc",
-  "image_config_digest": "sha256:8db758814fab25eccdc48109324ebe50a199f89b5d172bbe3beee16bbe4f0216",
-  "build_run": "https://github.com/megamen32/vpn-panel-private/actions/runs/48120177731",
-  "verified_at": "2026-12-08T17:39:28.142192+00:00"
+  "image_digest": "sha256:0478625879a1ada548e3ebbbdea8eed2cc9a43abe35fcda814530a88b1546b1c",
+  "image_arm64_digest": "sha256:5f18d23e496ce3dcbf9ce8f303618d3d2d19da29ecbc11bdd3c88881543ef272",
+  "image_config_digest": "sha256:85570b574cba5d65345e0cbcb86e95effe4f4ec0869d55cacb2389e7a0444dd6",
+  "build_run": "https://github.com/megamen32/vpn-panel-private/actions/runs/48125177242",
+  "verified_at": "2026-12-08T18:03:22.950969+00:00"
 }

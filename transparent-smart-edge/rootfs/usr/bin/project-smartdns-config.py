@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project target-owned network settings separately from panel-owned DNS policy."""
+"""Project HAOS/standby edge network settings separately from panel-owned policy."""
 import argparse
 import copy
 import datetime
@@ -44,8 +44,17 @@ def upstream(options, prefix, host, port, timeout):
     }
 
 
+# This projector belongs to the HAOS/standby add-on role. Standalone server-100
+# starts its protected config directly and must retain its loopback DNS listener.
+# The historical publicDohListen alias is also accepted by Go's JSON decoder;
+# retire it here so it cannot bypass the target's public_dns_enabled option.
+RETIRED_EDGE_LISTENERS = ("loopbackDnsListen", "publicDohListen")
+
+
 def project(config, options):
     base = copy.deepcopy(config)
+    for key in RETIRED_EDGE_LISTENERS:
+        base.pop(key, None)
     base["directDns"] = upstream(options, "direct_dns", "9.9.9.11", 53, 2000)
     base["fallbackEnabled"] = boolean(options, "fallback_dns_enabled", True)
     base["fallbackDns"] = upstream(options, "fallback_dns", "1.1.1.1", 853, 3000)
@@ -126,7 +135,10 @@ def main():
         options = json.loads(args.options.read_text())
         base, runtime = project(original, options)
         keys = ("directDns", "fallbackEnabled", "fallbackDns")
-        changed = any(base.get(key) != original.get(key) for key in keys)
+        upstream_changed = any(base.get(key) != original.get(key) for key in keys)
+        removed_listeners = [key for key in RETIRED_EDGE_LISTENERS if key in original]
+        # Persist role migrations even when upstreams were already correct.
+        changed = base != original
         backup = None
         if not args.check:
             if changed:
@@ -137,7 +149,9 @@ def main():
             atomic_json(args.runtime, runtime)
         print(json.dumps({
             "checkOnly": args.check,
-            "upstreamMigration": changed,
+            "upstreamMigration": upstream_changed,
+            "listenerMigration": bool(removed_listeners),
+            "removedListenerFields": removed_listeners,
             "backup": str(backup) if backup else None,
             "directDns": runtime["directDns"],
             "fallbackEnabled": runtime["fallbackEnabled"],

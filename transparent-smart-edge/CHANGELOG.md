@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.40
+
+- Migrate copied standalone loopback DNS listeners and legacy public DoH aliases out of the edge target base before generating runtime configuration.
+- Persist and back up listener-only migrations even when independent upstream settings already match; keep native standalone DNS listeners unchanged.
+- Correct the first-start conflict exposed when 0.1.39 loaded a legacy HAOS base copied from server-100.
+- Preserve the validated policy revision, dual-target delivery and resolver/TLS fixes from 0.1.39.
+
 ## 0.1.39
 
 - Persist independent direct DNS and verified encrypted fallback settings; reject recursive LAN bootstrap paths.
@@ -7,7 +14,7 @@
 - Correct DNS truncation retry, negative TTL, DNSSEC/EDNS cache identity, synthetic replies and SVCB/HTTPS handling.
 - Use standard DoT length framing, including root-zone queries, and accept fragmented TLS ClientHello records.
 - Bound resolver concurrency and reject ambiguous public UDP target mappings.
-- Preserve the configured optional loopback listener without adding a conflicting HAOS default.
+- Preserve the configured optional standalone loopback listener; copied edge configurations require the 0.1.40 target migration.
 - Keep existing Telegram, proxy lanes, private transport data and target-owned options.
 - Publish from one canonical VPN Panel source and record verified image provenance in SOURCE.json.
 

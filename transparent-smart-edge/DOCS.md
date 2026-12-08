@@ -51,3 +51,16 @@ The normal release comes only from the canonical VPN Panel image workflow.
 `SOURCE.json` records its exact source, image digest and build run. The public
 Store repository retains documentation and a matching runtime source snapshot;
 it does not publish a second image or use a local hotfix Dockerfile.
+
+
+## Upgrade from copied standalone configurations
+
+Version 0.1.40 removes the standalone-only `loopbackDnsListen` and legacy
+`publicDohListen` alias from an edge target before opening listeners. A prior
+HAOS base copied from server-100 can otherwise request both wildcard DNS and
+a separate loopback listener on port 53. The migration is saved in the app
+data volume with a private backup, including when upstreams were already
+correct. Option-driven public listeners and the standalone server-100 native
+resolver retain their own roles. Preserve app data and use the native Store
+update; copying the standalone server configuration into the edge is not a
+supported policy-delivery mechanism.
