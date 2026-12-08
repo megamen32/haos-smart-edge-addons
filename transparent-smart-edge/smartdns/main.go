@@ -42,7 +42,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,35 +74,39 @@ type routingRule struct {
 }
 
 type config struct {
-	DefaultClientID string                `json:"defaultClientId"`
-	BaseDotName     string                `json:"baseDotName"`
-	DoHListen       listenCfg             `json:"dohListen"`
+	DefaultClientID string    `json:"defaultClientId"`
+	BaseDotName     string    `json:"baseDotName"`
+	DoHListen       listenCfg `json:"dohListen"`
 	// PublicDoHListen is an optional second DoH listener for the public edge.
 	// It always terminates TLS and always speaks the PROXY protocol, because
 	// the SNI router in front of it has to pass the real client address:
 	// otherwise every Internet client would share one edge authorization.
-	PublicDoHListen *listenCfg            `json:"publicDoHListen,omitempty"`
-	DoTListen       listenCfg             `json:"dotListen"`
-	UDPListen       listenCfg             `json:"udpListen"` // optional plain DNS-over-UDP (default :5353)
-	PublicDNSListen listenCfg             `json:"publicDnsListen"`
-	StaticA         map[string][]string   `json:"staticA"`
-	StaticASuffix   map[string][]string   `json:"staticASuffix"`
-	StaticAExclude  []string              `json:"staticAExclude"`
-	DirectDNS       upstreamCfg           `json:"directDns"`
-	HTTPProxy       upstreamCfg           `json:"httpProxy"`
-	ProxyDoH        proxyDoHCfg           `json:"proxyDoh"`
-	BackupDoH       proxyDoHCfg           `json:"backupDoh"`
-	TLS             tlsCfg                `json:"tls"`
+	PublicDoHListen   *listenCfg          `json:"publicDoHListen,omitempty"`
+	DoTListen         listenCfg           `json:"dotListen"`
+	UDPListen         listenCfg           `json:"udpListen"` // optional plain DNS-over-UDP (default :5353)
+	PublicDNSListen   listenCfg           `json:"publicDnsListen"`
+	LoopbackDNSListen listenCfg           `json:"loopbackDnsListen"`
+	StaticA           map[string][]string `json:"staticA"`
+	StaticASuffix     map[string][]string `json:"staticASuffix"`
+	StaticAExclude    []string            `json:"staticAExclude"`
+	DirectDNS         upstreamCfg         `json:"directDns"`
+	FallbackDNS       upstreamCfg         `json:"fallbackDns"`
+	FallbackEnabled   bool                `json:"fallbackEnabled"`
+	PolicyRevision    string              `json:"policyRevision,omitempty"`
+	HTTPProxy         upstreamCfg         `json:"httpProxy"`
+	ProxyDoH          proxyDoHCfg         `json:"proxyDoh"`
+	BackupDoH         proxyDoHCfg         `json:"backupDoh"`
+	TLS               tlsCfg              `json:"tls"`
 	// DoHTLS serves the DoH listener with the certificate of the tls section.
 	// RFC 8484 asks a DoH server for HTTP/2, which needs TLS or h2c.
 	DoHTLS bool `json:"dohTls"`
 	// ProxyProtocol expects the PROXY protocol header on the DoH listener, so
 	// the resolver sees the real client address behind the SNI router.
-	ProxyProtocol bool `json:"proxyProtocol"`
-	Clients         sync.Map              `json:"-"` // local clients map; populated from local+remote
-	Rules           []routingRule         `json:"rules"`
-	Sync            syncCfg               `json:"sync"`
-	EdgeProfiles    map[string]*smartEdge `json:"edgeProfiles"`
+	ProxyProtocol bool                  `json:"proxyProtocol"`
+	Clients       sync.Map              `json:"-"` // local clients map; populated from local+remote
+	Rules         []routingRule         `json:"rules"`
+	Sync          syncCfg               `json:"sync"`
+	EdgeProfiles  map[string]*smartEdge `json:"edgeProfiles"`
 	// SmartEdge is deprecated during the one-shot server-44 to server-100 migration.
 	SmartEdge         *smartEdge `json:"smartEdge"`
 	EdgeAuth          edgeAuth   `json:"edgeAuth"`
@@ -184,32 +187,55 @@ func parseListen(b []byte, dst listenCfg) listenCfg {
 
 // runtime state (mutex-protected)
 type runtime struct {
-	mu                 sync.RWMutex
-	clients            map[string]clientCfg // remote+local
-	defaultRoute       string
-	localDefaultRoute  string
-	directSuffixes     []string
-	proxySuffixes      []string
-	directDomains      map[string]bool
-	proxyDomains       map[string]bool
-	localProxySuffixes []string
-	localProxyDomains  map[string]bool
-	vusaProxySuffixes  []string
-	vusaProxyDomains   map[string]bool
-	hardSuffixes       []string
-	hardDomains        map[string]bool
-	hardDirectDoms     []string
-	clientsByIP        map[string]string // LAN IP → client id (for UDP-listener lookup)
-	staticA            map[string][]string
-	staticASuffix      map[string][]string
-	staticAExclude     map[string]bool
-	synthCfg           *smartEdge
-	edgeProfiles       map[string]*smartEdge
-	cache              *dnsCache
-	proxyResolver      *proxyDoHResolver
-	backupResolver     *proxyDoHResolver
-	policyDefault      string
-	rules              []routingRule
+	policyMu                       sync.Mutex
+	syncMu                         sync.Mutex
+	syncCancel                     context.CancelFunc
+	syncGeneration                 uint64
+	startupConfig                  *config
+	configFingerprint              string
+	policyConfigurationFingerprint string
+	policyReloadGeneration         uint64
+	basePolicyFingerprint          string
+	policyPath                     string
+	appliedPolicyRevision          string
+	policyContentHash              string
+	persistedContentHash           string
+	appliedAt                      time.Time
+	lastSyncSuccessAt              time.Time
+	lastSyncError                  string
+	mu                             sync.RWMutex
+	clients                        map[string]clientCfg // remote+local
+	defaultRoute                   string
+	localDefaultRoute              string
+	directSuffixes                 []string
+	proxySuffixes                  []string
+	directDomains                  map[string]bool
+	proxyDomains                   map[string]bool
+	localProxySuffixes             []string
+	localProxyDomains              map[string]bool
+	vusaProxySuffixes              []string
+	vusaProxyDomains               map[string]bool
+	hardSuffixes                   []string
+	hardDomains                    map[string]bool
+	hardDirectDoms                 []string
+	clientsByIP                    map[string]string // LAN IP → client id (for UDP-listener lookup)
+	staticA                        map[string][]string
+	staticASuffix                  map[string][]string
+	staticAExclude                 map[string]bool
+	synthCfg                       *smartEdge
+	edgeProfiles                   map[string]*smartEdge
+	cache                          *dnsCache
+	proxyResolver                  *proxyDoHResolver
+	backupResolver                 *proxyDoHResolver
+	fallbackResolver               *fallbackDoTResolver
+	fallbackHealth                 *fallbackHealthState
+	upstreamGate                   *upstreamGate
+	directGate                     *upstreamGate
+	requestSlots                   chan struct{}
+	udpSlots                       chan struct{}
+	connectionSlots                chan struct{}
+	policyDefault                  string
+	rules                          []routingRule
 
 	edgeAllowedIPs map[string]ipEntry
 	edgeUDPMap     map[string]domainEntry
@@ -223,10 +249,11 @@ type ipEntry struct {
 }
 
 type domainEntry struct {
-	Until  int64
-	Domain string
-	Port   int
-	Source string
+	Ambiguous bool
+	Until     int64
+	Domain    string
+	Port      int
+	Source    string
 }
 
 func newRuntime() *runtime {
@@ -240,13 +267,15 @@ func newRuntime() *runtime {
 		vusaProxyDomains:  map[string]bool{},
 		edgeProfiles:      map[string]*smartEdge{},
 		cache:             newDNSCache(50000),
-		hardDomains:       map[string]bool{},
-		clientsByIP:       map[string]string{},
-		staticA:           map[string][]string{},
-		staticASuffix:     map[string][]string{},
-		staticAExclude:    map[string]bool{},
-		edgeAllowedIPs:    map[string]ipEntry{},
-		edgeUDPMap:        map[string]domainEntry{},
+		upstreamGate:      newUpstreamGate(64), directGate: newUpstreamGate(64),
+		requestSlots: make(chan struct{}, 256), udpSlots: make(chan struct{}, 128), connectionSlots: make(chan struct{}, 128),
+		hardDomains:    map[string]bool{},
+		clientsByIP:    map[string]string{},
+		staticA:        map[string][]string{},
+		staticASuffix:  map[string][]string{},
+		staticAExclude: map[string]bool{},
+		edgeAllowedIPs: map[string]ipEntry{},
+		edgeUDPMap:     map[string]domainEntry{},
 	}
 }
 
@@ -309,10 +338,14 @@ func loadConfig(path string) (*config, *runtime, error) {
 		DoTListen         listenCfg                 `json:"dotListen"`
 		UDPListen         listenCfg                 `json:"udpListen"`
 		PublicDNSListen   listenCfg                 `json:"publicDnsListen"`
+		LoopbackDNSListen listenCfg                 `json:"loopbackDnsListen"`
 		StaticA           map[string][]string       `json:"staticA"`
 		StaticASuffix     map[string][]string       `json:"staticASuffix"`
 		StaticAExclude    []string                  `json:"staticAExclude"`
 		DirectDNS         upstreamCfg               `json:"directDns"`
+		FallbackDNS       upstreamCfg               `json:"fallbackDns"`
+		FallbackEnabled   bool                      `json:"fallbackEnabled"`
+		PolicyRevision    string                    `json:"policyRevision"`
 		HTTPProxy         upstreamCfg               `json:"httpProxy"`
 		ProxyDoH          proxyDoHCfg               `json:"proxyDoh"`
 		BackupDoH         proxyDoHCfg               `json:"backupDoh"`
@@ -344,10 +377,14 @@ func loadConfig(path string) (*config, *runtime, error) {
 		DoTListen:         rawCfg.DoTListen,
 		UDPListen:         rawCfg.UDPListen,
 		PublicDNSListen:   rawCfg.PublicDNSListen,
+		LoopbackDNSListen: rawCfg.LoopbackDNSListen,
 		StaticA:           rawCfg.StaticA,
 		StaticASuffix:     rawCfg.StaticASuffix,
 		StaticAExclude:    rawCfg.StaticAExclude,
 		DirectDNS:         rawCfg.DirectDNS,
+		FallbackDNS:       rawCfg.FallbackDNS,
+		FallbackEnabled:   rawCfg.FallbackEnabled,
+		PolicyRevision:    rawCfg.PolicyRevision,
 		HTTPProxy:         rawCfg.HTTPProxy,
 		ProxyDoH:          rawCfg.ProxyDoH,
 		BackupDoH:         rawCfg.BackupDoH,
@@ -399,9 +436,43 @@ func loadConfig(path string) (*config, *runtime, error) {
 		}
 		cfg.PublicDNSListen.Profile = "public"
 	}
+	// This extra plain DNS listener is opt-in. Server-100 uses it for
+	// systemd-resolved; HAOS already binds the wildcard port and must not
+	// acquire another default listener on the same port.
+	if cfg.LoopbackDNSListen.Port != 0 {
+		if cfg.LoopbackDNSListen.Host == "" {
+			cfg.LoopbackDNSListen.Host = "127.0.0.1"
+		}
+		if cfg.LoopbackDNSListen.Profile == "" {
+			cfg.LoopbackDNSListen.Profile = "local"
+		}
+	}
 	if cfg.DirectDNS.Host == "" {
 		// Quad9 ECS keeps GeoDNS answers aligned with the direct client egress.
 		cfg.DirectDNS = upstreamCfg{Host: "9.9.9.11", Port: 53, TimeoutMS: 3000}
+	}
+	if net.ParseIP(cfg.DirectDNS.Host) == nil {
+		return nil, nil, errors.New("directDns.host must be a literal IP address")
+	}
+	if cfg.DirectDNS.Port == 0 {
+		cfg.DirectDNS.Port = 53
+	}
+	if cfg.DirectDNS.Port < 1 || cfg.DirectDNS.Port > 65535 {
+		return nil, nil, errors.New("invalid directDns.port")
+	}
+	if cfg.DirectDNS.TimeoutMS <= 0 {
+		cfg.DirectDNS.TimeoutMS = 3000
+	}
+	if cfg.FallbackEnabled {
+		if cfg.FallbackDNS.Port == 0 {
+			cfg.FallbackDNS.Port = 853
+		}
+		if cfg.FallbackDNS.Port < 1 || cfg.FallbackDNS.Port > 65535 {
+			return nil, nil, errors.New("invalid fallbackDns.port")
+		}
+		if cfg.FallbackDNS.TimeoutMS <= 0 {
+			cfg.FallbackDNS.TimeoutMS = 3000
+		}
 	}
 	if cfg.HTTPProxy.Host == "" {
 		cfg.HTTPProxy = upstreamCfg{Host: "127.0.0.1", Port: 3128, TimeoutMS: 5000}
@@ -420,6 +491,13 @@ func loadConfig(path string) (*config, *runtime, error) {
 	}
 
 	rt := newRuntime()
+	if cfg.FallbackEnabled {
+		rt.fallbackResolver, err = newFallbackDoTResolver(cfg.FallbackDNS, newFallbackHealthState())
+		if err != nil {
+			return nil, nil, fmt.Errorf("fallback DoT config: %w", err)
+		}
+		rt.fallbackHealth = rt.fallbackResolver.health
+	}
 	proxyResolver, err := newProxyDoHResolver(cfg.ProxyDoH, cfg.HTTPProxy)
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy DoH config: %w", err)
@@ -504,6 +582,13 @@ func loadConfig(path string) (*config, *runtime, error) {
 		}
 	}
 
+	if !validPolicyRevision(cfg.PolicyRevision) {
+		return nil, nil, errors.New("invalid policyRevision")
+	}
+	if err := rt.initializePolicyState(path, raw, cfg); err != nil {
+		rt.lastSyncError = "durable policy restore rejected"
+		log.Printf("durable policy restore skipped: %v", err)
+	}
 	return cfg, rt, nil
 }
 
@@ -511,18 +596,36 @@ func loadConfig(path string) (*config, *runtime, error) {
 // upstream transports, and transient edge authorizations stay with the running
 // runtime so a panel policy edit cannot disconnect active consumers.
 func (rt *runtime) reloadPolicy(path string) error {
-	_, next, err := loadConfig(path)
+	cfg, next, err := loadConfig(path)
 	if err != nil {
 		return err
 	}
-	rt.mu.Lock()
-	rt.policyDefault = next.policyDefault
-	rt.defaultRoute = next.defaultRoute
-	rt.localDefaultRoute = next.localDefaultRoute
-	rt.rules = next.rules
-	if rt.cache != nil {
-		rt.cache.clear()
+	rt.policyMu.Lock()
+	defer rt.policyMu.Unlock()
+	policy := &policySync{Rules: next.rules, DefaultRoute: next.defaultRoute, LocalDefaultRoute: next.localDefaultRoute, Revision: next.appliedPolicyRevision}
+	payload := syncPayload{OK: true, Policy: policy}
+	rt.mu.RLock()
+	for _, c := range rt.clients {
+		if c.AccountID != "" {
+			payload.Clients = append(payload.Clients, clientSyncEntry{ID: c.ID, Enabled: c.Enabled, Mode: c.Mode, DefaultRoute: c.DefaultRoute, AccountID: c.AccountID, Login: c.Login})
+		}
 	}
+	rt.mu.RUnlock()
+	oldBase := rt.basePolicyFingerprint
+	rt.basePolicyFingerprint = next.basePolicyFingerprint
+	at := time.Now().UTC()
+	// The new base was already written by the deployer. Persist the accepted
+	// projection before exposing its revision to a readback gate.
+	rt.persistedContentHash = ""
+	if err = rt.saveAcceptedPolicy(payload, at); err != nil {
+		rt.basePolicyFingerprint = oldBase
+		return err
+	}
+	rt.startSync(cfg)
+	rt.applyRuntimeMemory(payload, at)
+	rt.mu.Lock()
+	rt.policyConfigurationFingerprint = next.configFingerprint
+	rt.policyReloadGeneration++
 	rt.mu.Unlock()
 	return nil
 }
@@ -610,10 +713,11 @@ func requestClientIP(r *http.Request) string {
 // ---------------------------------------------------------------------------
 
 type question struct {
-	Name        string
-	QType       uint16
-	QClass      uint16
-	QuestionEnd int
+	Name         string
+	QType        uint16
+	QClass       uint16
+	QuestionEnd  int
+	CacheContext string
 }
 
 func parseQuestion(buf []byte) (*question, error) {
@@ -621,7 +725,7 @@ func parseQuestion(buf []byte) (*question, error) {
 		return nil, errors.New("short dns packet")
 	}
 	qd := binary.BigEndian.Uint16(buf[4:6])
-	if qd < 1 {
+	if qd != 1 {
 		return nil, errors.New("no question")
 	}
 	off := 12
@@ -650,6 +754,7 @@ func parseQuestion(buf []byte) (*question, error) {
 		QClass:      binary.BigEndian.Uint16(buf[off+2 : off+4]),
 		QuestionEnd: off + 4,
 	}
+	q.CacheContext = fmt.Sprintf("%x", sha256.Sum256(append(append([]byte(nil), buf[2:12]...), buf[q.QuestionEnd:]...)))
 	return q, nil
 }
 
@@ -684,7 +789,7 @@ func smartEdgeIPv4s(se *smartEdge) []string {
 
 func setFlags(query []byte) {
 	flags := binary.BigEndian.Uint16(query[2:4])
-	flags = (flags | 0x8000 | 0x0080) & 0xfff0
+	flags = (flags & (0x7800 | 0x0100 | 0x0010)) | 0x8000 | 0x0080
 	binary.BigEndian.PutUint16(query[2:4], flags)
 	binary.BigEndian.PutUint16(query[6:8], 0) // ancount
 	binary.BigEndian.PutUint16(query[8:10], 0)
@@ -692,17 +797,15 @@ func setFlags(query []byte) {
 }
 
 func makeErrorResponse(query []byte, rcode uint8) []byte {
-	out := make([]byte, len(query))
+	out := make([]byte, 12)
 	copy(out, query)
-	if len(out) >= 4 {
-		flags := binary.BigEndian.Uint16(out[2:4])
-		flags = (flags | 0x8000 | 0x0080) & 0xfff0
-		flags |= uint16(rcode & 0xf)
-		binary.BigEndian.PutUint16(out[2:4], flags)
-		binary.BigEndian.PutUint16(out[6:8], 0)
-		binary.BigEndian.PutUint16(out[8:10], 0)
-		binary.BigEndian.PutUint16(out[10:12], 0)
+	setFlags(out)
+	binary.BigEndian.PutUint16(out[4:6], 0)
+	if q, err := parseQuestion(query); err == nil {
+		out = append(out, query[12:q.QuestionEnd]...)
+		binary.BigEndian.PutUint16(out[4:6], 1)
 	}
+	out[3] |= rcode & 15
 	return out
 }
 
@@ -839,6 +942,17 @@ func routeFromRules(name, profile string, rules []routingRule) (string, bool) {
 		}
 	}
 	if selected == nil {
+		if profile == "public" {
+			for _, rule := range rules {
+				if strings.HasPrefix(rule.ID, "openai-us:") || !contains(rule.Conditions, "internalDns") || len(rule.Through) == 0 {
+					continue
+				}
+				text := normalizeName(rule.Text)
+				if rule.Match == "exact" && name == text || rule.Match == "suffix" && (name == text || strings.HasSuffix(name, "."+text)) {
+					return "direct", true
+				}
+			}
+		}
 		return "", false
 	}
 	if selected.Through[0] == "direct" {
@@ -916,30 +1030,6 @@ func (rt *runtime) synthCfgEEPTTL() uint32 {
 // upstream queries: direct UDP & DoH-via-proxy
 // ---------------------------------------------------------------------------
 
-func queryUDP(ctx context.Context, query []byte, server upstreamCfg) ([]byte, error) {
-	if server.TimeoutMS == 0 {
-		server.TimeoutMS = 3000
-	}
-	raddr := &net.UDPAddr{IP: net.ParseIP(server.Host), Port: server.Port}
-	conn, err := net.DialUDP("udp4", nil, raddr)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(time.Duration(server.TimeoutMS) * time.Millisecond)); err != nil {
-		return nil, err
-	}
-	if _, err := conn.Write(query); err != nil {
-		return nil, err
-	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
-	}
-	return buf[:n], nil
-}
-
 func (rt *runtime) resolveClientRoute(req *question, clientID string, reqIP string, profile string) (string, bool) {
 	// returns (route, didWeRouteClient)
 	rt.mu.RLock()
@@ -980,8 +1070,22 @@ func (rt *runtime) staticAForName(name string) []string {
 }
 
 func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string) ([]byte, error) {
+	return rt.resolveContext(context.Background(), query, clientID, proto, reqIP, profile)
+}
+
+func (rt *runtime) resolveContext(ctx context.Context, query []byte, clientID, proto, reqIP, profile string) ([]byte, error) {
+	select {
+	case rt.requestSlots <- struct{}{}:
+		defer func() { <-rt.requestSlots }()
+	default:
+		return makeErrorResponse(query, 2), nil
+	}
+	if ctx.Err() != nil {
+		return makeErrorResponse(query, 2), nil
+	}
 	q, err := parseQuestion(query)
-	if err != nil {
+	end, complete, _ := dnsMessageLen(query)
+	if err != nil || !complete || end != len(query) {
 		return makeErrorResponse(query, 1), nil
 	}
 	cid, ok := rt.lookupClient(clientID)
@@ -993,7 +1097,7 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 		case 1:
 			log.Printf("%s %s static-a %s", proto, cid.ID, q.Name)
 			return makeAResponse(query, q, ips, 60), nil
-		case 28, 65:
+		case 28, 64, 65:
 			return makeNoAnswerResponse(query), nil
 		}
 	}
@@ -1027,11 +1131,8 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 						// Permanent is intentionally false — auto-inserts
 						// from smart-edge still expire via Until.
 					}
-					rt.edgeUDPMap[normalizeIP(reqIP)] = domainEntry{
-						Until:  time.Now().UnixMilli() + ttl,
-						Domain: q.Name,
-						Port:   443,
-						Source: proto + ":" + cid.ID,
+					if currentConfig.EdgeUDP.Enabled {
+						rt.rememberUDPTargetLocked(normalizeIP(reqIP), q.Name, 443, proto+":"+cid.ID, ttl)
 					}
 					rt.mu.Unlock()
 				}
@@ -1039,27 +1140,38 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 			remember()
 			log.Printf("%s %s %s edge %s qtype=%d %dms", proto, cid.ID, route, q.Name, q.QType, time.Since(start).Milliseconds())
 			return ans, nil
-		case 28, 65: // AAAA / HTTPS
+		case 28, 64, 65: // AAAA / HTTPS
 			return makeNoAnswerResponse(query), nil
 		}
 	}
 
 	cacheKey := dnsCacheKey(q, route, profile)
-	lookup := func(request []byte) ([]byte, error) {
+	lookup := func(request []byte) (response []byte, err error) {
 		timeout := 11 * time.Second
 		if route == "proxy" || route == "vusa-proxy" {
 			timeout = 16 * time.Second
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		// DNS must use the same egress class as the subsequent connection.
 		// Proxied DoH for a direct route can select a foreign GeoDNS backend,
 		// even though the policy and the log both say "direct".
 		if route != "proxy" && route != "vusa-proxy" {
-			return queryUDP(ctx, request, rt.directCfg())
+			if !rt.directGate.tryAcquire() {
+				return nil, errUpstreamUnavailable
+			}
+			defer func() { rt.directGate.release(err) }()
+			return rt.resolveWithFallbackContext(ctx, request, route)
 		}
-		response, err := rt.proxyResolver.query(ctx, request)
-		if err != nil {
+		if !rt.upstreamGate.tryAcquire() {
+			return nil, errUpstreamUnavailable
+		}
+		defer func() { rt.upstreamGate.release(err) }()
+		if rt.proxyResolver == nil {
+			return nil, errUpstreamUnavailable
+		}
+		response, err = rt.proxyResolver.query(ctx, request)
+		if err != nil && rt.backupResolver != nil {
 			log.Printf("%s primary DoH failed: %v", proto, err)
 			response, err = rt.backupResolver.query(ctx, request)
 		}
@@ -1071,7 +1183,7 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 	}
 	var resp []byte
 	if rt.cache != nil {
-		resp, err = rt.cache.fetch(cacheKey, query, lookup)
+		resp, err = rt.cache.fetchContext(ctx, cacheKey, query, lookup)
 	} else {
 		resp, err = lookup(query)
 	}
@@ -1086,6 +1198,9 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 
 // config wrappers so resolve() can stay generic.
 func (rt *runtime) directCfg() upstreamCfg {
+	if rt.startupConfig != nil {
+		return rt.startupConfig.DirectDNS
+	}
 	return currentConfig.DirectDNS
 }
 
@@ -1137,6 +1252,10 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad url", http.StatusBadRequest)
 		return
 	}
+	if u.Path == "/status" {
+		d.handleStatus(w, r)
+		return
+	}
 	// edge-auth endpoints (read-only / single-IP checks)
 	if u.Path == "/edge-auth" || u.Path == "/edge-map" || u.Path == "/edge-auth-debug" {
 		d.handleEdgeAPI(w, r, u)
@@ -1177,7 +1296,6 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clientID = id
 	}
 
-
 	var query []byte
 	if r.Method == http.MethodGet {
 		raw := u.Query().Get("dns")
@@ -1207,7 +1325,7 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad dns query", http.StatusBadRequest)
 		return
 	}
-	ans, err := d.rt.resolve(query, clientID, "doh", requestClientIP(r), d.listenerProfile())
+	ans, err := d.rt.resolveContext(r.Context(), query, clientID, "doh", requestClientIP(r), d.listenerProfile())
 	if err != nil {
 		log.Printf("doh error %s: %v", clientID, err)
 		http.Error(w, "client disabled or unknown", http.StatusForbidden)
@@ -1250,10 +1368,14 @@ func (d *dohServer) handleEdgeAPI(w http.ResponseWriter, r *http.Request, u *url
 		}
 		http.Error(w, "", http.StatusForbidden)
 	case "/edge-map":
+		if !currentConfig.EdgeUDP.Enabled {
+			http.Error(w, "UDP mapping disabled", http.StatusNotFound)
+			return
+		}
 		d.rt.mu.Lock()
 		item, ok := d.rt.edgeUDPMap[ip]
 		d.rt.mu.Unlock()
-		if !ok || item.Until < time.Now().UnixMilli() {
+		if !ok || item.Ambiguous || item.Domain == "" || item.Until < time.Now().UnixMilli() {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "ip": ip})
 			return
@@ -1261,8 +1383,8 @@ func (d *dohServer) handleEdgeAPI(w http.ResponseWriter, r *http.Request, u *url
 		_, allowOk := func() (any, bool) {
 			d.rt.mu.Lock()
 			defer d.rt.mu.Unlock()
-			_, ok2 := d.rt.edgeAllowedIPs[ip]
-			return nil, ok2
+			allowed, ok2 := d.rt.edgeAllowedIPs[ip]
+			return nil, ok2 && (allowed.Permanent || allowed.Until > time.Now().UnixMilli())
 		}()
 		if !allowOk {
 			http.Error(w, "", http.StatusNotFound)
@@ -1485,39 +1607,22 @@ func (rt *runtime) listenDoT(cfg *config) error {
 	return nil
 }
 
-// nextDoTFrame extracts one DNS query from a DoT byte stream.
-//
-// RFC 7858 sends the DNS message as-is over TLS, without any length prefix.
-// A length-prefixed frame (the DNS-over-TCP style) is still accepted so old
-// clients keep working.
-//
-// It returns the query, the bytes that follow it, whether the frame was
-// length-prefixed, whether more bytes are needed, and whether the stream is
-// valid at all.
+// nextDoTFrame reads RFC 7858's mandatory two-octet length prefix.
 func nextDoTFrame(buf []byte) (query []byte, rest []byte, framed bool, needMore bool, ok bool) {
-	// A complete plain DNS message.
-	if off, complete, _ := dnsMessageLen(buf); complete {
-		return buf[:off], buf[off:], false, false, true
+	if len(buf) < 2 {
+		return nil, buf, true, true, true
 	}
-	// A length-prefixed frame.
-	if len(buf) >= 2 {
-		qlen := int(binary.BigEndian.Uint16(buf[:2]))
-		if qlen >= 12 && qlen <= 4096 {
-			if len(buf) >= 2+qlen {
-				if inner, complete, _ := dnsMessageLen(buf[2 : 2+qlen]); complete && inner == qlen {
-					return buf[2 : 2+qlen], buf[2+qlen:], true, false, true
-				}
-				return nil, buf, false, false, false
-			}
-			return nil, buf, false, true, true
-		}
+	size := int(binary.BigEndian.Uint16(buf[:2]))
+	if size < 12 || size > 4096 {
+		return nil, buf, true, false, false
 	}
-	// Neither framed nor complete: more bytes may still turn the buffer into
-	// a plain DNS message.
-	if _, _, partial := dnsMessageLen(buf); partial {
-		return nil, buf, false, true, true
+	if len(buf) < size+2 {
+		return nil, buf, true, true, true
 	}
-	return nil, buf, false, false, false
+	if end, complete, _ := dnsMessageLen(buf[2 : size+2]); !complete || end != size {
+		return nil, buf, true, false, false
+	}
+	return buf[2 : size+2], buf[size+2:], true, false, true
 }
 
 // dnsMessageLen inspects b as a DNS query message.
@@ -1533,13 +1638,12 @@ func dnsMessageLen(b []byte) (int, bool, bool) {
 	an := int(binary.BigEndian.Uint16(b[6:8]))
 	ns := int(binary.BigEndian.Uint16(b[8:10]))
 	ar := int(binary.BigEndian.Uint16(b[10:12]))
-	if qd == 0 || qd > 16 || an > 0 || ns > 0 || ar > 16 {
+	if qd != 1 || an > 0 || ns > 0 || ar > 16 || b[2]&0xf8 != 0 {
 		return 0, false, false
 	}
 	off := 12
-	labels := 0
 	for i := 0; i < qd; i++ {
-		next, done, count, valid := skipDNSNameLabels(b, off)
+		next, done, _, valid := skipDNSNameLabels(b, off)
 		if !valid {
 			return 0, false, false
 		}
@@ -1547,9 +1651,6 @@ func dnsMessageLen(b []byte) (int, bool, bool) {
 			return 0, false, true
 		}
 		off = next
-		if i == 0 {
-			labels = count
-		}
 		if off+4 > len(b) {
 			return 0, false, true
 		}
@@ -1558,10 +1659,6 @@ func dnsMessageLen(b []byte) (int, bool, bool) {
 			return 0, false, false
 		}
 		off += 4
-	}
-	if labels == 0 {
-		// A query for the root zone carries no usable name.
-		return 0, false, false
 	}
 	// Additional records (an EDNS0 OPT lives here) close the message.
 	for i := 0; i < ar; i++ {
@@ -1623,6 +1720,13 @@ func skipDNSNameLabels(b []byte, off int) (int, bool, int, bool) {
 
 func (rt *runtime) handleDoT(c *tls.Conn) {
 	defer c.Close()
+	select {
+	case rt.connectionSlots <- struct{}{}:
+		defer func() { <-rt.connectionSlots }()
+	default:
+		return
+	}
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	// Force handshake to read SNI before we accept data.
 	if err := c.Handshake(); err != nil {
 		return
@@ -1648,10 +1752,7 @@ func (rt *runtime) handleDoT(c *tls.Conn) {
 		n, err := c.Read(tmp)
 		if n > 0 {
 			buf = append(buf, tmp[:n]...)
-			// RFC 7858 carries the DNS message as-is over TLS: there is no
-			// length prefix. Length-prefixed frames (the DNS-over-TCP style)
-			// are still accepted so older clients keep working, and the answer
-			// is framed the same way the query was.
+			// DNS over TLS always uses RFC 7858 length framing.
 			for len(buf) > 0 {
 				query, rest, framed, needMore, ok := nextDoTFrame(buf)
 				if !ok {
@@ -1662,7 +1763,7 @@ func (rt *runtime) handleDoT(c *tls.Conn) {
 					break
 				}
 				buf = rest
-				go func(q []byte, framed bool) {
+				func(q []byte, framed bool) {
 					ans, err := rt.resolve(q, clientID, "dot", normalizeIP(ip), currentConfig.DoTListen.Profile)
 					if err != nil {
 						log.Printf("dot dns error %s: %v", clientID, err)
@@ -1717,77 +1818,6 @@ func clientFromSNI(sni string, baseDot string) (string, bool) {
 // policy sync
 // ---------------------------------------------------------------------------
 
-func (rt *runtime) applyRuntime(payload struct {
-	OK      bool              `json:"ok"`
-	Clients []clientSyncEntry `json:"clients"`
-	Policy  *policySync       `json:"policy"`
-}) error {
-	if !payload.OK {
-		return errors.New("bad sync payload")
-	}
-	remote := map[string]clientCfg{}
-	for _, c := range payload.Clients {
-		if !c.Enabled {
-			continue
-		}
-		id := c.ID
-		if id == "" {
-			continue
-		}
-		mode := c.Mode
-		if mode == "" {
-			mode = "non_ru_via_proxy"
-		}
-		defaultRoute := c.DefaultRoute
-		if defaultRoute == "" && payload.Policy != nil {
-			defaultRoute = payload.Policy.DefaultRoute
-		}
-		if defaultRoute == "" {
-			defaultRoute = "proxy"
-		}
-		remote[strings.ToLower(id)] = clientCfg{
-			ID:           id,
-			Enabled:      true,
-			Mode:         mode,
-			DefaultRoute: defaultRoute,
-			AccountID:    c.AccountID,
-			Login:        c.Login,
-		}
-	}
-	rt.mu.Lock()
-	if payload.Policy != nil {
-		changed := !reflect.DeepEqual(rt.rules, payload.Policy.Rules) || (payload.Policy.DefaultRoute != "" && rt.defaultRoute != payload.Policy.DefaultRoute) || (payload.Policy.LocalDefaultRoute != "" && rt.localDefaultRoute != payload.Policy.LocalDefaultRoute)
-		rt.rules = append([]routingRule(nil), payload.Policy.Rules...)
-		if changed && rt.cache != nil {
-			rt.cache.clear()
-		}
-		if payload.Policy.DefaultRoute != "" {
-			rt.policyDefault = payload.Policy.DefaultRoute
-			rt.defaultRoute = payload.Policy.DefaultRoute
-		}
-		if payload.Policy.LocalDefaultRoute != "" {
-			rt.localDefaultRoute = payload.Policy.LocalDefaultRoute
-		}
-	}
-	for k, v := range rt.clients {
-		if v.AccountID != "" {
-			if _, ok := remote[k]; !ok {
-				// The panel sync is authoritative for account-backed clients;
-				// keeping absent entries would leave a revoked client routable.
-				delete(rt.clients, k)
-			}
-		}
-	}
-	for k, v := range remote {
-		rt.clients[k] = v
-	}
-	nRemote := len(remote)
-	nTotal := len(rt.clients)
-	rt.mu.Unlock()
-	log.Printf("sync ok remote=%d total=%d", nRemote, nTotal)
-	return nil
-}
-
 type clientSyncEntry struct {
 	ID           string `json:"clientId"`
 	Enabled      bool   `json:"enabled"`
@@ -1798,66 +1828,10 @@ type clientSyncEntry struct {
 }
 
 type policySync struct {
+	Revision          string        `json:"revision,omitempty"`
 	Rules             []routingRule `json:"rules"`
 	DefaultRoute      string        `json:"defaultRoute"`
 	LocalDefaultRoute string        `json:"localDefaultRoute"`
-}
-
-func (rt *runtime) startSync(cfg *config) {
-	if cfg.Sync.URL == "" {
-		return
-	}
-	interval := time.Duration(cfg.Sync.Interval) * time.Millisecond
-	if interval == 0 {
-		interval = 30 * time.Second
-	}
-	timeout := time.Duration(cfg.Sync.TimeoutMS) * time.Millisecond
-	if timeout == 0 {
-		timeout = 5 * time.Second
-	}
-	go func() {
-		rt.runSyncOnce(cfg, timeout)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for range t.C {
-			rt.runSyncOnce(cfg, timeout)
-		}
-	}()
-}
-
-func (rt *runtime) runSyncOnce(cfg *config, timeout time.Duration) {
-	req, err := http.NewRequest("GET", cfg.Sync.URL, nil)
-	if err != nil {
-		log.Printf("sync error: %s", err.Error())
-		return
-	}
-	req.Header.Set("accept", "application/json")
-	if cfg.Sync.Token != "" {
-		req.Header.Set("authorization", "Bearer "+cfg.Sync.Token)
-	}
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Printf("sync error: %s", err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		log.Printf("sync error: http %d", resp.StatusCode)
-		return
-	}
-	var payload struct {
-		OK      bool              `json:"ok"`
-		Clients []clientSyncEntry `json:"clients"`
-		Policy  *policySync       `json:"policy"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
-		log.Printf("sync error: %s", err.Error())
-		return
-	}
-	if err := rt.applyRuntime(payload); err != nil {
-		log.Printf("sync error: %s", err.Error())
-	}
 }
 
 func (rt *runtime) cleanup() {
@@ -1929,13 +1903,9 @@ func main() {
 	// change (including DLP/static rules or upstream) invalidates persisted DNS.
 	cachePath := os.Getenv("SMARTDNS_CACHE_FILE")
 	if cachePath == "" {
-		cachePath = "/data/smartdns-cache-v1.json"
+		cachePath = defaultCachePath(cfgPath)
 	}
-	configBytes, hashErr := os.ReadFile(cfgPath)
-	if hashErr != nil {
-		log.Fatalf("config fingerprint: %v", hashErr)
-	}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(configBytes))
+	fingerprint := rt.cacheFingerprint()
 	if err := rt.cache.loadSnapshot(cachePath, fingerprint); err != nil {
 		log.Printf("dns cache restore skipped: %v", err)
 	}
@@ -1944,15 +1914,7 @@ func main() {
 		defer tick.Stop()
 		for range tick.C {
 			log.Printf("dns cache stats: %+v", rt.cache.stats())
-			// Disk snapshot cannot silently outlive a live config update.
-			latest, e := os.ReadFile(cfgPath)
-			if e != nil {
-				continue
-			}
-			active := fmt.Sprintf("%x", sha256.Sum256(latest))
-			if active != fingerprint {
-				continue
-			} // never persist a cache against an unapplied config
+			active := rt.cacheFingerprint()
 			if err := rt.cache.saveSnapshot(cachePath, active); err != nil {
 				log.Printf("dns cache snapshot: %v", err)
 			}
@@ -2046,6 +2008,13 @@ func main() {
 		log.Fatalf("public tcp dns setup error: %v", err)
 	}
 
+	if err := rt.listenUDP(cfg.LoopbackDNSListen); err != nil {
+		log.Fatalf("loopback udp setup error: %v", err)
+	}
+	if err := rt.listenPlainDNSTCP(cfg.LoopbackDNSListen); err != nil {
+		log.Fatalf("loopback tcp dns setup error: %v", err)
+	}
+
 	// sync
 	rt.startSync(cfg)
 	rt.cleanup()
@@ -2080,9 +2049,15 @@ func (rt *runtime) listenUDP(listenerCfg listenCfg) error {
 			if n < 12 {
 				continue
 			}
+			select {
+			case rt.udpSlots <- struct{}{}:
+			default:
+				continue
+			}
 			query := make([]byte, n)
 			copy(query, buf[:n])
 			go func(query []byte, peer net.Addr) {
+				defer func() { <-rt.udpSlots }()
 				peerIP, _, _ := net.SplitHostPort(peer.String())
 				peerIP = normalizeIP(peerIP)
 				cid := rt.clientByIP(peerIP)
@@ -2099,6 +2074,7 @@ func (rt *runtime) listenUDP(listenerCfg listenCfg) error {
 				if ans == nil {
 					return
 				}
+				ans = responseForUDP(query, ans)
 				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if _, err := conn.WriteTo(ans, peer); err != nil {
 					log.Printf("udp write error: %v", err)

@@ -131,49 +131,11 @@ if [[ ! -s "$CONFIG_PATH" ]]; then
     install -m 0600 "$DEFAULT_CONFIG_PATH" "$CONFIG_PATH"
 fi
 
-# Keep the panel-rendered policy durable in /data/config.json. Listener and
-# HAOS-local transport details are projected into a separate runtime file so
-# restarts and staging-to-final port changes never rewrite the policy source.
-jq \
-    --arg dns_host "$DNS_LISTEN_HOST" \
-    --argjson dns_port "$DNS_PORT" \
-    --argjson doh_port "$DOH_PORT" \
-    --arg edge_ipv4 "$EDGE_IPV4" \
-    --argjson proxy_port "$SINGBOX_INTERNAL_PORT" \
-    --arg sync_url "$SMART_DNS_SYNC_URL" \
-    --arg public_enabled "$PUBLIC_DNS_ENABLED" \
-    --argjson public_doh_port "$PUBLIC_DOH_PORT" \
-    --argjson public_dot_port "$PUBLIC_DOT_PORT" \
-    --argjson public_plain_port "$PUBLIC_DNS_PORT" \
-    --arg public_cert "$PUBLIC_TLS_CERT_FILE" \
-    --arg public_key "$PUBLIC_TLS_KEY_FILE" \
-    '.udpListen = {host: $dns_host, port: $dns_port, profile: "local"}
-     | (if $public_enabled == "true" then
-          # The local listener stays on plain HTTP: it serves the LAN profile
-          # and the panel API (the edge allow-list CRUD). The public edge is a
-          # second listener that terminates TLS with the public certificate
-          # and speaks the PROXY protocol, so the resolver sees the real
-          # client address behind the SNI router.
-          .dohListen = {host: $dns_host, port: $doh_port, profile: "local"}
-          | .publicDoHListen = {host: $dns_host, port: $public_doh_port, profile: "public"}
-          | .dotListen = {host: $dns_host, port: $public_dot_port, profile: "public"}
-          | .publicDnsListen = {host: $dns_host, port: $public_plain_port, profile: "public"}
-          | (if $public_cert != "" and $public_key != "" then
-               .tls = {certFile: $public_cert, keyFile: $public_key}
-             else . end)
-          | del(.dohTls, .proxyProtocol)
-        else
-          .dohListen = {host: "127.0.0.1", port: $doh_port, profile: "local"}
-          | del(.dotListen, .tls, .publicDnsListen)
-          | del(.dohTls, .proxyProtocol)
-        end)
-     | (if .sync then .sync.url = $sync_url else . end)
-     | .httpProxy = {host: "127.0.0.1", port: $proxy_port, timeoutMs: 5000}
-     | .edgeProfiles = (.edgeProfiles // {})
-     | .edgeProfiles.local = {enabled: true, ipv4: $edge_ipv4, ttl: 60}' \
-    "$CONFIG_PATH" >"$RUNTIME_CONFIG_PATH.tmp"
-chmod 0600 "$RUNTIME_CONFIG_PATH.tmp"
-mv -f "$RUNTIME_CONFIG_PATH.tmp" "$RUNTIME_CONFIG_PATH"
+# Network settings belong to this target's durable options, never to a policy
+# copied from another host. The projection validates independent upstreams,
+# migrates the base safely, and writes the next startup config atomically.
+# Its --check mode is the release preflight for the next restart.
+/usr/bin/project-smartdns-config.py "$CONFIG_PATH" "$OPTIONS_PATH" "$RUNTIME_CONFIG_PATH"
 
 export SMART_DNS_CONFIG="$RUNTIME_CONFIG_PATH"
 export LISTEN_HOST="$EDGE_LISTEN_HOST"

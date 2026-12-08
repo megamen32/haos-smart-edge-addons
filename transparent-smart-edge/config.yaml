@@ -1,5 +1,5 @@
 name: "Bezrabotnyi Transparent Smart Edge"
-version: "0.1.36"
+version: "0.1.39"
 slug: bezrabotnyi_transparent_smart_edge
 description: "Supervisor-managed VPN Panel SmartDNS, sing-box, and transparent TLS edge"
 url: "https://github.com/megamen32/haos-smart-edge-addons/tree/main/transparent-smart-edge"
@@ -42,6 +42,13 @@ options:
   lan_ru_proxy_outbound_tag: "direct"
   ai_route_enabled: true
   smartdns_sync_url: "http://192.168.2.100:30130/api/internal/smart-dns/clients"
+  direct_dns_host: "9.9.9.11"
+  direct_dns_port: 53
+  direct_dns_timeout_ms: 2000
+  fallback_dns_enabled: true
+  fallback_dns_host: "1.1.1.1"
+  fallback_dns_port: 853
+  fallback_dns_timeout_ms: 3000
   # The public DNS profile: the resolver that serves the clients outside the
   # LAN. It stays off until the public DoH/DoT moves from the panel host to
   # this edge, so the add-on behaves exactly as before until then.
@@ -81,6 +88,13 @@ schema:
   lan_ru_proxy_outbound_tag: "str"
   ai_route_enabled: "bool"
   smartdns_sync_url: "str"
+  direct_dns_host: "str"
+  direct_dns_port: "int(1,65535)"
+  direct_dns_timeout_ms: "int(100,30000)"
+  fallback_dns_enabled: "bool"
+  fallback_dns_host: "str"
+  fallback_dns_port: "int(1,65535)"
+  fallback_dns_timeout_ms: "int(100,30000)"
   public_dns_enabled: "bool"
   public_doh_port: "int(1,65535)"
   public_dot_port: "int(1,65535)"

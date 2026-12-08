@@ -179,7 +179,7 @@ const (
 	// is still caught as a black hole instead of scoring a full success.
 	handshakeProofBytes = 5
 	maxRetries          = 2
-	readHelloMax        = 8192
+	readHelloMax        = 128 * 1024
 	clientHello         = 0x16
 	blockSuffixes       = ".local .lan"
 	maxDNSCacheEntries  = 4096
@@ -563,30 +563,57 @@ func startLivenessProber() {
 	}()
 }
 
-// parseSNI extracts the server name (extension type 0) from an unencrypted
-// TLS ClientHello. The shape is: record | handshake | [random | sid | cs | comp | exts]
-func parseSNI(b []byte) string {
-	if len(b) < 5 || b[0] != clientHello {
+// clientHelloMessage assembles the first handshake across TLS records. The
+// record and aggregate limits bound memory even for a slow or malicious peer.
+// The returned handshake is only used for inspection: readHello forwards the
+// original record bytes unchanged, including their boundaries.
+func clientHelloMessage(wire []byte) ([]byte, bool, error) {
+	if len(wire) > readHelloMax {
+		return nil, false, errors.New("ClientHello exceeds read limit")
+	}
+	message := make([]byte, 0, len(wire))
+	for pos := 0; pos < len(wire); {
+		if len(wire)-pos < 5 {
+			return nil, false, nil
+		}
+		if wire[pos] != clientHello || wire[pos+1] != 3 {
+			return nil, false, errors.New("expected TLS handshake record")
+		}
+		size := int(wire[pos+3])<<8 | int(wire[pos+4])
+		if size == 0 || size > 1<<14 {
+			return nil, false, errors.New("invalid plaintext TLS record length")
+		}
+		end := pos + 5 + size
+		if end > len(wire) {
+			return nil, false, nil
+		}
+		message = append(message, wire[pos+5:end]...)
+		if len(message) >= 4 {
+			if message[0] != 1 {
+				return nil, false, errors.New("expected ClientHello handshake")
+			}
+			size := 4 + (int(message[1]) << 16) + (int(message[2]) << 8) + int(message[3])
+			if size > readHelloMax {
+				return nil, false, errors.New("ClientHello exceeds read limit")
+			}
+			if len(message) >= size {
+				return message[:size], true, nil
+			}
+		}
+		pos = end
+	}
+	return nil, false, nil
+}
+
+// parseSNI extracts the server name from a complete, potentially fragmented
+// ClientHello. It does not interpret encrypted application data.
+func parseSNI(wire []byte) string {
+	b, complete, err := clientHelloMessage(wire)
+	if err != nil || !complete {
 		return ""
 	}
-	recLen := int(b[3])<<8 | int(b[4])
-	recordEnd := 5 + recLen
-	if recLen < 4 || len(b) < recordEnd {
-		return ""
-	}
-	pos := 5
-	if pos+4 > recordEnd {
-		return ""
-	}
-	if b[pos] != 0x01 { // ClientHello
-		return ""
-	}
-	hsLen := int(b[pos+1])<<16 | int(b[pos+2])<<8 | int(b[pos+3])
-	end := pos + 4 + hsLen
-	if end > recordEnd || end > len(b) {
-		return ""
-	}
-	pos += 4
+	end := len(b)
+	pos := 4
 	// legacy_version(2) + random(32)
 	if pos+34 > end {
 		return ""
@@ -625,8 +652,8 @@ func parseSNI(b []byte) string {
 	extLen := int(b[pos])<<8 | int(b[pos+1])
 	pos += 2
 	extEnd := pos + extLen
-	if extEnd > end {
-		extEnd = end
+	if extEnd != end {
+		return ""
 	}
 	for pos+4 <= extEnd {
 		etype := int(b[pos])<<8 | int(b[pos+1])
@@ -682,32 +709,47 @@ func allowedHost(host string) bool {
 	return true
 }
 
-// readHello reads bytes from c until it has the SNI or the full first record.
-// Only consumes the headers, never any application data.
+// readHello consumes complete handshake records until ClientHello is complete.
+// A single deadline applies to the whole hello, not to each fragment.
 func readHello(c net.Conn) ([]byte, string, error) {
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buf := make([]byte, 0, 4096)
-	tmp := make([]byte, 4096)
+	message := make([]byte, 0, 4096)
 	for len(buf) < readHelloMax {
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		n, err := c.Read(tmp)
-		if err != nil {
-			if len(buf) == 0 {
-				return nil, "", err
+		header := make([]byte, 5)
+		if _, err := io.ReadFull(c, header); err != nil {
+			return buf, "", err
+		}
+		size := int(header[3])<<8 | int(header[4])
+		if header[0] != clientHello || header[1] != 3 || size == 0 || size > 1<<14 {
+			return buf, "", errors.New("invalid ClientHello record")
+		}
+		if len(buf)+5+size > readHelloMax {
+			return buf, "", errors.New("ClientHello exceeds read limit")
+		}
+		buf = append(buf, header...)
+		start := len(buf)
+		buf = append(buf, make([]byte, size)...)
+		if _, err := io.ReadFull(c, buf[start:]); err != nil {
+			return buf[:start], "", err
+		}
+		// Inspect incrementally. Re-scanning all previous record fragments on
+		// each read would turn a bounded but fragmented hello into quadratic work.
+		message = append(message, buf[start:]...)
+		if len(message) >= 4 {
+			if message[0] != 1 {
+				return buf, "", errors.New("expected ClientHello handshake")
 			}
-			break
-		}
-		buf = append(buf, tmp[:n]...)
-		if sni := parseSNI(buf); sni != "" {
-			return buf, sni, nil
-		}
-		if len(buf) >= 5 {
-			rLen := int(buf[3])<<8 | int(buf[4])
-			if len(buf) >= 5+rLen {
-				break
+			expected := 4 + (int(message[1]) << 16) + (int(message[2]) << 8) + int(message[3])
+			if expected > readHelloMax {
+				return buf, "", errors.New("ClientHello exceeds read limit")
+			}
+			if len(message) >= expected {
+				return buf, parseSNI(buf), nil
 			}
 		}
 	}
-	return buf, parseSNI(buf), nil
+	return buf, "", errors.New("ClientHello exceeds read limit")
 }
 
 // resolve returns the first IPv4 address for host.

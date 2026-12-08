@@ -9,26 +9,17 @@ import (
 	"testing"
 )
 
-// RFC 7858 carries the DNS message as-is over TLS. The listener used to
-// require a length-prefixed frame, which closed the connection for every
-// standard DoT client.
-func TestNextDoTFrameAcceptsPlainDNSMessage(t *testing.T) {
-	query := dnsAQuery("example.com", 0x1234)
-	frame, rest, framed, needMore, ok := nextDoTFrame(query)
-	if !ok {
-		t.Fatal("plain DoT message rejected")
-	}
-	if needMore {
-		t.Fatal("plain DoT message reported as incomplete")
-	}
-	if framed {
-		t.Fatal("plain DoT message reported as length-prefixed")
-	}
-	if !bytes.Equal(frame, query) {
-		t.Fatalf("frame = %d bytes, want the whole query (%d)", len(frame), len(query))
-	}
-	if len(rest) != 0 {
-		t.Fatalf("rest = %d bytes, want 0", len(rest))
+// RFC 7858 requires the DNS-over-TCP two-octet length prefix.
+func dotFrame(query []byte) []byte {
+	frame := make([]byte, len(query)+2)
+	binary.BigEndian.PutUint16(frame, uint16(len(query)))
+	copy(frame[2:], query)
+	return frame
+}
+func TestNextDoTFrameRejectsUnframedDNSMessage(t *testing.T) {
+	_, _, _, more, ok := nextDoTFrame(dnsAQuery("example.com", 0x1234))
+	if ok || more {
+		t.Fatal("unframed DNS is not RFC 7858")
 	}
 }
 
@@ -59,14 +50,14 @@ func TestNextDoTFrameAcceptsLengthPrefixedFrame(t *testing.T) {
 func TestNextDoTFrameSplitsPipelinedQueries(t *testing.T) {
 	first := dnsAQuery("example.com", 0x1111)
 	second := dnsAQuery("example.org", 0x2222)
-	stream := append(append([]byte{}, first...), second...)
+	stream := append(dotFrame(first), dotFrame(second)...)
 
 	frame, rest, framed, needMore, ok := nextDoTFrame(stream)
 	if !ok || needMore {
 		t.Fatalf("pipelined query rejected: ok=%v needMore=%v", ok, needMore)
 	}
-	if framed {
-		t.Fatal("pipelined plain query reported as length-prefixed")
+	if !framed {
+		t.Fatal("pipelined query is missing its length prefix")
 	}
 	if !bytes.Equal(frame, first) {
 		t.Fatal("first pipelined query does not match")
@@ -82,7 +73,7 @@ func TestNextDoTFrameSplitsPipelinedQueries(t *testing.T) {
 
 func TestNextDoTFrameNeedsMoreBytesForPartialMessage(t *testing.T) {
 	query := dnsAQuery("example.com", 0x1234)
-	_, _, _, needMore, ok := nextDoTFrame(query[:10])
+	_, _, _, needMore, ok := nextDoTFrame(dotFrame(query)[:10])
 	if !ok {
 		t.Fatal("partial message rejected")
 	}
@@ -117,12 +108,12 @@ func TestNextDoTFrameAcceptsEDNSQuery(t *testing.T) {
 	query = append(query, opt...)
 	binary.BigEndian.PutUint16(query[10:12], 1) // arcount
 
-	frame, rest, framed, needMore, ok := nextDoTFrame(query)
+	frame, rest, framed, needMore, ok := nextDoTFrame(dotFrame(query))
 	if !ok || needMore {
 		t.Fatalf("EDNS query rejected: ok=%v needMore=%v", ok, needMore)
 	}
-	if framed {
-		t.Fatal("EDNS query reported as length-prefixed")
+	if !framed {
+		t.Fatal("EDNS query is missing its length prefix")
 	}
 	if !bytes.Equal(frame, query) {
 		t.Fatal("EDNS frame does not match the query")

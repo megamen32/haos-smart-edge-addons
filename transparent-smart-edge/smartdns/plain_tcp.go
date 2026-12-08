@@ -38,6 +38,12 @@ func (rt *runtime) listenPlainDNSTCP(listenerCfg listenCfg) error {
 // handlePlainDNSConn resolves sequential queries from one TCP DNS connection.
 func (rt *runtime) handlePlainDNSConn(connection net.Conn, profile string) {
 	defer connection.Close()
+	select {
+	case rt.connectionSlots <- struct{}{}:
+		defer func() { <-rt.connectionSlots }()
+	default:
+		return
+	}
 	peerIP := normalizeIP(connection.RemoteAddr().String())
 	if host, _, err := net.SplitHostPort(connection.RemoteAddr().String()); err == nil {
 		peerIP = normalizeIP(host)

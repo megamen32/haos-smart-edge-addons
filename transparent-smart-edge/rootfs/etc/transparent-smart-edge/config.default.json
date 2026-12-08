@@ -13,7 +13,7 @@
   "directDns": {
     "host": "9.9.9.11",
     "port": 53,
-    "timeoutMs": 3000
+    "timeoutMs": 2000
   },
   "edgeProfiles": {
     "local": {
@@ -21,5 +21,11 @@
       "ipv4": "192.168.2.1",
       "ttl": 60
     }
+  },
+  "fallbackEnabled": true,
+  "fallbackDns": {
+    "host": "1.1.1.1",
+    "port": 853,
+    "timeoutMs": 3000
   }
 }

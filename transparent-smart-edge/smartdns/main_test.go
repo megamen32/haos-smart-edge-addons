@@ -492,14 +492,7 @@ func TestRouteFromRulesUsesSpecificityAndProfileCondition(t *testing.T) {
 
 func writePolicyReloadConfig(t *testing.T, path string, rules []routingRule) {
 	t.Helper()
-	raw, err := os.ReadFile("../rootfs/etc/transparent-smart-edge/config.default.json")
-	if err != nil {
-		t.Fatalf("read default config: %v", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("parse default config: %v", err)
-	}
+	doc := map[string]any{}
 	doc["defaultRoute"] = "direct"
 	doc["localDefaultRoute"] = "direct"
 	doc["rules"] = rules

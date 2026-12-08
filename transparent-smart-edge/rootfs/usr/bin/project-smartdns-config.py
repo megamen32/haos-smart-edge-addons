@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Project target-owned network settings separately from panel-owned DNS policy."""
+import argparse
+import copy
+import datetime
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import tempfile
+import uuid
+
+
+def integer(options, name, default, low=1, high=65535):
+    value = options.get(name, default)
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    value = int(value)
+    if not low <= value <= high:
+        raise ValueError(f"{name} outside {low}..{high}")
+    return value
+
+
+def boolean(options, name, default=False):
+    value = options.get(name, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
+def upstream(options, prefix, host, port, timeout):
+    value = str(options.get(prefix + "_host", host)).strip()
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError as exc:
+        raise ValueError(f"{prefix}_host must be a public IP literal; hostnames need DNS to bootstrap") from exc
+    if not address.is_global:
+        raise ValueError(f"{prefix}_host must not point to this host, a LAN router, or a synthetic/private address")
+    return {
+        "host": str(address),
+        "port": integer(options, prefix + "_port", port),
+        "timeoutMs": integer(options, prefix + "_timeout_ms", timeout, 100, 30000),
+    }
+
+
+def project(config, options):
+    base = copy.deepcopy(config)
+    base["directDns"] = upstream(options, "direct_dns", "9.9.9.11", 53, 2000)
+    base["fallbackEnabled"] = boolean(options, "fallback_dns_enabled", True)
+    base["fallbackDns"] = upstream(options, "fallback_dns", "1.1.1.1", 853, 3000)
+    if base["fallbackEnabled"] and base["directDns"]["host"] == base["fallbackDns"]["host"]:
+        raise ValueError("primary and fallback DNS must have independent addresses")
+    runtime = copy.deepcopy(base)
+    host = str(options.get("dns_listen_host", "0.0.0.0"))
+    runtime["udpListen"] = {"host": host, "port": integer(options, "dns_port", 1053), "profile": "local"}
+    public = boolean(options, "public_dns_enabled")
+    runtime["dohListen"] = {
+        "host": host if public else "127.0.0.1",
+        "port": integer(options, "doh_port", 18053),
+        "profile": "local",
+    }
+    for key in ("dohTls", "proxyProtocol"):
+        runtime.pop(key, None)
+    if public:
+        for key, option, default in (
+            ("publicDoHListen", "public_doh_port", 18054),
+            ("dotListen", "public_dot_port", 18853),
+            ("publicDnsListen", "public_plain_port", 5354),
+        ):
+            runtime[key] = {"host": host, "port": integer(options, option, default), "profile": "public"}
+        cert = options.get("public_tls_cert_file", "")
+        key = options.get("public_tls_key_file", "")
+        if cert and key:
+            runtime["tls"] = {"certFile": cert, "keyFile": key}
+    else:
+        for key in ("publicDoHListen", "dotListen", "tls", "publicDnsListen"):
+            runtime.pop(key, None)
+    if isinstance(runtime.get("sync"), dict):
+        runtime["sync"]["url"] = options.get(
+            "smartdns_sync_url", "http://192.168.2.100:30130/api/internal/smart-dns/clients"
+        )
+    runtime["httpProxy"] = {
+        "host": "127.0.0.1",
+        "port": integer(options, "singbox_internal_port", 23128),
+        "timeoutMs": 5000,
+    }
+    runtime.setdefault("edgeProfiles", {})["local"] = {
+        "enabled": True, "ipv4": options.get("edge_ipv4", "192.168.2.1"), "ttl": 60,
+    }
+    return base, runtime
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    fd, candidate = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(value, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(candidate, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(candidate):
+            os.unlink(candidate)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("options", type=Path)
+    parser.add_argument("runtime", type=Path)
+    parser.add_argument("--check", action="store_true", help="validate and show safe network projection without writing")
+    args = parser.parse_args()
+    with (args.config.parent / ".smartdns-config.lock").open("a+") as lock:
+        os.chmod(lock.name, 0o600)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        original = json.loads(args.config.read_text())
+        options = json.loads(args.options.read_text())
+        base, runtime = project(original, options)
+        keys = ("directDns", "fallbackEnabled", "fallbackDns")
+        changed = any(base.get(key) != original.get(key) for key in keys)
+        backup = None
+        if not args.check:
+            if changed:
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                backup = args.config.with_name(args.config.name + ".before-upstream-" + stamp + "-" + uuid.uuid4().hex[:8])
+                atomic_json(backup, original)
+                atomic_json(args.config, base)
+            atomic_json(args.runtime, runtime)
+        print(json.dumps({
+            "checkOnly": args.check,
+            "upstreamMigration": changed,
+            "backup": str(backup) if backup else None,
+            "directDns": runtime["directDns"],
+            "fallbackEnabled": runtime["fallbackEnabled"],
+            "fallbackDns": runtime["fallbackDns"],
+        }))
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SystemExit("invalid SmartDNS runtime projection: " + str(exc))

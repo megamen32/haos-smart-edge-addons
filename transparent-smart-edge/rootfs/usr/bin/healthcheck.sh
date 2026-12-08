@@ -7,6 +7,15 @@ OPTIONS_PATH="${OPTIONS_PATH:-/data/options.json}"
 # shellcheck source=/dev/null
 source /usr/lib/transparent-smart-edge-options.sh
 
+probe_host() {
+    case "$1" in
+        ""|0.0.0.0) printf '127.0.0.1' ;;
+        ::) printf '::1' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+dns_probe_host="$(probe_host "$(option dns_listen_host 0.0.0.0)")"
+edge_probe_host="$(probe_host "$(option edge_listen_host 0.0.0.0)")"
 dns_port="$(option dns_port 1053)"
 edge_port="$(option edge_port 10443)"
 singbox_port="$(option singbox_internal_port 23128)"
@@ -33,8 +42,8 @@ done
 # SmartDNS serves both UDP and TCP on the configured LAN DNS port. The TCP
 # probes below are connection-only, so they prove listener ownership without
 # making upstream internet health part of the container health decision.
-nc -z -w 2 127.0.0.1 "$dns_port"
-nc -z -w 2 127.0.0.1 "$edge_port"
+nc -z -w 2 "$dns_probe_host" "$dns_port"
+nc -z -w 2 "$edge_probe_host" "$edge_port"
 
 if [[ -s "$singbox_config" ]]; then
     nc -z -w 2 127.0.0.1 "$singbox_port"

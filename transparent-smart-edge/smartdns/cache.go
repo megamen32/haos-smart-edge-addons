@@ -2,6 +2,7 @@ package main
 
 import (
 	"container/list"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -50,7 +51,7 @@ func newDNSCache(maxEntries int) *dnsCache {
 
 // dnsCacheKey separates answers whose upstream route or listener profile differs.
 func dnsCacheKey(question *question, route string, profile string) string {
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", normalizeProfile(profile), route, question.Name, question.QType, question.QClass)
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", normalizeProfile(profile), route, question.Name, question.QType, question.QClass) + "\x00" + question.CacheContext
 }
 
 // put caches a positive response until its smallest answer TTL expires.
@@ -61,6 +62,10 @@ func (cache *dnsCache) put(key string, response []byte, now time.Time) {
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	cache.putLocked(key, response, now, ttlOffsets, minTTL)
+}
+
+func (cache *dnsCache) putLocked(key string, response []byte, now time.Time, ttlOffsets []int, minTTL uint32) {
 	if existing, ok := cache.entries[key]; ok {
 		cache.order.Remove(existing.element)
 		cache.usedBytes -= int64(len(existing.response) + len(key))
@@ -140,6 +145,9 @@ func rebindDNSID(response, query []byte) []byte {
 
 // fetch serves a cached response or runs one coalesced upstream lookup.
 func (cache *dnsCache) fetch(key string, query []byte, lookup func([]byte) ([]byte, error)) ([]byte, error) {
+	return cache.fetchContext(context.Background(), key, query, lookup)
+}
+func (cache *dnsCache) fetchContext(ctx context.Context, key string, query []byte, lookup func([]byte) ([]byte, error)) ([]byte, error) {
 	now := time.Now()
 	if response, ok := cache.get(key, query, now); ok {
 		cache.mu.Lock()
@@ -153,30 +161,40 @@ func (cache *dnsCache) fetch(key string, query []byte, lookup func([]byte) ([]by
 		}
 		return response, nil
 	}
-	return cache.fetchFresh(key, query, lookup)
+	return cache.fetchFreshContext(ctx, key, query, lookup)
 }
 
 // fetchFresh performs the upstream lookup, joining an in-flight one when present.
 func (cache *dnsCache) fetchFresh(key string, query []byte, lookup func([]byte) ([]byte, error)) ([]byte, error) {
+	return cache.fetchFreshContext(context.Background(), key, query, lookup)
+}
+func (cache *dnsCache) fetchFreshContext(ctx context.Context, key string, query []byte, lookup func([]byte) ([]byte, error)) ([]byte, error) {
 	cache.mu.Lock()
 	if flight, exists := cache.flights[key]; exists {
 		cache.coalesced.Add(1)
 		cache.mu.Unlock()
-		<-flight.done
-		return rebindDNSID(flight.response, query), flight.err
+		select {
+		case <-flight.done:
+			return rebindDNSID(flight.response, query), flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	epoch := cache.epoch
 	flight := &dnsFlight{done: make(chan struct{})}
 	cache.flights[key] = flight
 	cache.mu.Unlock()
-	defer func() { cache.mu.Lock(); delete(cache.flights, key); close(flight.done); cache.mu.Unlock() }()
 	flight.response, flight.err = lookup(query)
+	offsets, ttl, cacheable := responseTTLs(flight.response)
 	cache.mu.Lock()
-	valid := cache.epoch == epoch
-	cache.mu.Unlock()
-	if flight.err == nil && valid {
-		cache.put(key, flight.response, time.Now())
+	if flight.err == nil && cache.epoch == epoch && cacheable && ttl > 0 && len(flight.response) <= 8192 {
+		cache.putLocked(key, flight.response, time.Now(), offsets, ttl)
 	}
+	if cache.flights[key] == flight {
+		delete(cache.flights, key)
+	}
+	close(flight.done)
+	cache.mu.Unlock()
 	return rebindDNSID(flight.response, query), flight.err
 }
 
@@ -196,12 +214,13 @@ func (cache *dnsCache) clear() {
 	cache.entries = make(map[string]dnsCacheEntry)
 	cache.usedBytes = 0
 	cache.epoch++
+	cache.flights = make(map[string]*dnsFlight)
 	cache.order.Init()
 	cache.mu.Unlock()
 }
 
 func responseTTLs(response []byte) ([]int, uint32, bool) {
-	if len(response) < 12 || (response[3]&0x0f != 0 && response[3]&0x0f != 3) {
+	if len(response) < 12 || response[2]&2 != 0 || (response[3]&0x0f != 0 && response[3]&0x0f != 3) {
 		return nil, 0, false
 	}
 	questionCount := int(binary.BigEndian.Uint16(response[4:6]))
@@ -212,16 +231,20 @@ func responseTTLs(response []byte) ([]int, uint32, bool) {
 		return nil, 0, false
 	}
 	offset := 12
+	var questionType uint16
 	for index := 0; index < questionCount; index++ {
 		var ok bool
 		offset, ok = skipDNSName(response, offset)
 		if !ok || offset+4 > len(response) {
 			return nil, 0, false
 		}
+		questionType = binary.BigEndian.Uint16(response[offset : offset+2])
 		offset += 4
 	}
 	ttlOffsets := make([]int, 0, answerCount+authorityCount+additionalCount)
 	minTTL := ^uint32(0)
+	negativeTTL := ^uint32(0)
+	hasSOA, hasTerminal := false, false
 	recordCount := answerCount + authorityCount + additionalCount
 	for index := 0; index < recordCount; index++ {
 		var ok bool
@@ -242,17 +265,32 @@ func responseTTLs(response []byte) ([]int, uint32, bool) {
 			if index < answerCount && ttl < minTTL {
 				minTTL = ttl
 			}
-			if answerCount == 0 && index < answerCount+authorityCount && recordType == 6 && dataLength >= 20 {
+			if index < answerCount && (recordType == questionType || questionType == 255) {
+				hasTerminal = true
+			}
+			if index >= answerCount && index < answerCount+authorityCount && recordType == 6 && dataLength >= 22 {
+				hasSOA = true
 				neg := binary.BigEndian.Uint32(response[offset+dataLength-4 : offset+dataLength])
 				if ttl < neg {
 					neg = ttl
 				}
-				if neg < minTTL {
-					minTTL = neg
+				if neg < negativeTTL {
+					negativeTTL = neg
 				}
 			}
 		}
 		offset += dataLength
+	}
+	if offset != len(response) {
+		return nil, 0, false
+	}
+	if response[3]&15 == 3 || !hasTerminal {
+		if !hasSOA {
+			return nil, 0, false
+		}
+		if negativeTTL < minTTL {
+			minTTL = negativeTTL
+		}
 	}
 	if minTTL == ^uint32(0) {
 		return nil, 0, false
@@ -261,8 +299,9 @@ func responseTTLs(response []byte) ([]int, uint32, bool) {
 }
 
 func skipDNSName(message []byte, offset int) (int, bool) {
-	for {
-		if offset >= len(message) {
+	next, decoded := 0, 0
+	for hops := 0; hops < 128; hops++ {
+		if offset < 12 || offset >= len(message) {
 			return 0, false
 		}
 		length := int(message[offset])
@@ -270,16 +309,32 @@ func skipDNSName(message []byte, offset int) (int, bool) {
 			if offset+2 > len(message) {
 				return 0, false
 			}
-			return offset + 2, true
+			if next == 0 {
+				next = offset + 2
+			}
+			target := int(binary.BigEndian.Uint16(message[offset:offset+2]) & 0x3fff)
+			if target >= offset {
+				return 0, false
+			}
+			offset = target
+			continue
 		}
 		if length == 0 {
-			return offset + 1, true
+			if next == 0 {
+				next = offset + 1
+			}
+			return next, decoded < 255
 		}
 		if length > 63 || offset+1+length > len(message) {
 			return 0, false
 		}
-		offset += 1 + length
+		decoded += length + 1
+		if decoded >= 255 {
+			return 0, false
+		}
+		offset += length + 1
 	}
+	return 0, false
 }
 
 // Cache snapshots contain DNS responses only (never proxy credentials).
