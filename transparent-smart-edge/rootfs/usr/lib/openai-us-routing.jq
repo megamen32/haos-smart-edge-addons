@@ -1,11 +1,11 @@
-# US is a preference, not an allowlist. Expand only existing configured
-# tunnel groups; actual egress country and OpenAI health determine priority.
+# Expand only configured tunnel groups. The shared Bez controller measures
+# service health and stability for every eligible region.
 # Direct/reject/dangling/cyclic members are never promoted into VPN exits.
 def managed_inbound: (.tag // "") | startswith("openai-us-");
-def managed_outbound: .tag == "openai-us-route" or .tag == "openai-us-blocked";
+def managed_outbound: .tag == "openai-us-route" or .tag == "openai-codex-route" or .tag == "openai-us-blocked";
 . as $source
 | $policy[0] as $p
-| if $p.schemaVersion != 2 or $p.preferredCountry != "US" or $p.fallback != "healthy-tunnel"
+| if $p.schemaVersion != 2 or $p.preferredCountry != "auto" or $p.fallback != "healthy-tunnel"
     or ($p.suffixes | type) != "array" or ($p.suffixes | length) == 0
     or ($p.domains | type) != "array"
     or (($p.suffixes + $p.domains) | any(.[]; type != "string" or (test("^[a-z0-9][a-z0-9.-]*[a-z0-9]$") | not)))
@@ -15,7 +15,7 @@ def managed_outbound: .tag == "openai-us-route" or .tag == "openai-us-blocked";
 | def members($tag; $seen):
     if ($tag | type) != "string" then []
     elif ($tag | test("^[A-Za-z0-9_.-]+$") | not)
-      or ($tag | startswith("openai-us-")) or ($seen | index($tag)) != null or ($seen | length) > 12
+      or ($tag | startswith("openai-us-")) or $tag == "openai-codex-route" or ($seen | index($tag)) != null or ($seen | length) > 12
       then []
     else
       [$source.outbounds[]? | select(.tag == $tag)] as $matches
@@ -36,27 +36,38 @@ def managed_outbound: .tag == "openai-us-route" or .tag == "openai-us-blocked";
 | .outbounds = ((.outbounds // []) | map(select(managed_outbound | not)))
 | .inbounds = ((.inbounds // []) | map(select(managed_inbound | not)))
 | .route.rules = ((.route.rules // []) | map(select(
-    (.outbound != "openai-us-route" and .outbound != "openai-us-blocked")
+    (.outbound != "openai-us-route" and .outbound != "openai-codex-route" and .outbound != "openai-us-blocked")
     and (([.inbound[]? | select(startswith("openai-us-"))] | length) == 0)
     and ((.action == "reject" and .inbound == $lan
       and (.domain_suffix == $p.suffixes or .domain == $p.domains)) | not)
   )))
 | . as $clean
 | if ($pool | length) > 0 then
-    [range(0; ($pool | length) + 1) | $p.probePortBase + .] as $ports
-    | if any($clean.inbounds[]?; .listen_port as $port | ($ports | index($port)) != null)
-      then error("OpenAI private health port collides with an existing inbound") else . end
+    # Reserve the effective Clash listener as well as unmanaged inbound ports.
+    # Re-rendering removes our own listeners first, so existing free ports stay stable.
+    ($clash_api | (capture(":(?<port>[0-9]+)$") // error("invalid Clash API listener")) | .port | tonumber) as $clash_port
+    | ([$clean.inbounds[]? | .listen_port] + [$clash_port]) as $occupied
+    | [limit(($pool | length) + 1;
+        range($p.probePortBase; 65536) | select(. as $port | ($occupied | index($port)) == null))] as $ports
+    | if ($ports | length) != (($pool | length) + 1)
+      then error("no free OpenAI private health ports") else . end
     | .outbounds += [
-        {type:"http",tag:"openai-us-blocked",server:"127.0.0.1",server_port:$p.probePortBase},
+        {type:"http",tag:"openai-us-blocked",server:"127.0.0.1",server_port:$ports[0]},
         {type:"selector",tag:"openai-us-route",outbounds:(["openai-us-blocked"] + $pool),
-          default:"openai-us-blocked",interrupt_exist_connections:false}
+          default:"openai-us-blocked",interrupt_exist_connections:false},
+        # Delegate to the established country and availability policy on startup.
+        {type:"selector",tag:"openai-codex-route",outbounds:(["openai-us-route"] + $pool),
+          default:"openai-us-route",interrupt_exist_connections:false}
       ]
-    | .inbounds += [{type:"http",tag:"openai-us-block-in",listen:"127.0.0.1",listen_port:$p.probePortBase}]
+    | .inbounds += [{type:"http",tag:"openai-us-block-in",listen:"127.0.0.1",listen_port:$ports[0]}]
     | .inbounds += [$pool | to_entries[] | {type:"http",tag:("openai-us-probe-" + (.key | tostring)),
-        listen:"127.0.0.1",listen_port:($p.probePortBase + 1 + .key)}]
+        listen:"127.0.0.1",listen_port:$ports[1 + .key]}]
     | .route.rules = (
-        [{inbound:["openai-us-block-in"],action:"reject"},
-         {inbound:$lan,domain_suffix:$p.suffixes,outbound:"openai-us-route"},
+        [{inbound:["openai-us-block-in"],action:"reject"}]
+        + (if ($p.suffixes | index("chatgpt.com")) != null then
+             [{inbound:$lan,domain_suffix:["chatgpt.com"],outbound:"openai-codex-route"}]
+           else [] end)
+        + [{inbound:$lan,domain_suffix:$p.suffixes,outbound:"openai-us-route"},
          {inbound:$lan,domain:$p.domains,outbound:"openai-us-route"}]
         + [$pool | to_entries[] | {inbound:["openai-us-probe-" + (.key | tostring)],outbound:.value}]
         + .route.rules)

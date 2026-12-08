@@ -11,7 +11,7 @@
   "localDefaultRoute": "direct",
   "rules": [],
   "directDns": {
-    "host": "9.9.9.9",
+    "host": "9.9.9.11",
     "port": 53,
     "timeoutMs": 3000
   },

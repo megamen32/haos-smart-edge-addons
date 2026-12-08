@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.36
+
+- Persist reviewed exact Telegram LAN endpoints in the canonical generated address policy.
+- Detect and repair missing set members and routing rules, including after app restart.
+- Rebuild the owned nft policy atomically and retain additional existing addresses.
+- Keep existing app options, ports, and private transport data during upgrade.
+- Use the private VPN Panel image publisher; this repository supplies Store metadata and the matching source snapshot.
+
 ## 0.1.31
 
 - Build sing-box with QUIC support for the authenticated VUSA Hysteria 2 exit.

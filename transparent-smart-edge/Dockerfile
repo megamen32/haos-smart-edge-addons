@@ -15,6 +15,7 @@ WORKDIR /build/smartedge
 COPY smartedge/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/smart-edge .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/route-probe ./cmd/route-probe
+RUN CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/codex-route-health ./cmd/codex-route-health
 
 # VLESS, TLS, WebSocket, HTTPUpgrade, and Reality are built into sing-box.
 # QUIC enables Hysteria 2; uTLS is needed by the imported regional groups.
@@ -28,11 +29,12 @@ RUN CGO_ENABLED=0 go install -trimpath -tags with_utls,with_clash_api,with_quic 
 
 FROM ${BUILD_FROM}
 
-RUN apk add --no-cache bash iproute2 jq netcat-openbsd nftables
+RUN apk add --no-cache bash iproute2 jq netcat-openbsd nftables python3
 
 COPY --from=builder /out/smartdns /usr/bin/smartdns
 COPY --from=builder /out/smart-edge /usr/bin/smart-edge
 COPY --from=builder /out/route-probe /usr/bin/route-probe
+COPY --from=builder /out/codex-route-health /usr/bin/codex-route-health
 COPY --from=builder /go/bin/sing-box /usr/bin/sing-box
 COPY rootfs /
 

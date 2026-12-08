@@ -400,7 +400,8 @@ func loadConfig(path string) (*config, *runtime, error) {
 		cfg.PublicDNSListen.Profile = "public"
 	}
 	if cfg.DirectDNS.Host == "" {
-		cfg.DirectDNS = upstreamCfg{Host: "9.9.9.9", Port: 53, TimeoutMS: 3000}
+		// Quad9 ECS keeps GeoDNS answers aligned with the direct client egress.
+		cfg.DirectDNS = upstreamCfg{Host: "9.9.9.11", Port: 53, TimeoutMS: 3000}
 	}
 	if cfg.HTTPProxy.Host == "" {
 		cfg.HTTPProxy = upstreamCfg{Host: "127.0.0.1", Port: 3128, TimeoutMS: 5000}
@@ -1051,6 +1052,12 @@ func (rt *runtime) resolve(query []byte, clientID, proto, reqIP, profile string)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+		// DNS must use the same egress class as the subsequent connection.
+		// Proxied DoH for a direct route can select a foreign GeoDNS backend,
+		// even though the policy and the log both say "direct".
+		if route != "proxy" && route != "vusa-proxy" {
+			return queryUDP(ctx, request, rt.directCfg())
+		}
 		response, err := rt.proxyResolver.query(ctx, request)
 		if err != nil {
 			log.Printf("%s primary DoH failed: %v", proto, err)

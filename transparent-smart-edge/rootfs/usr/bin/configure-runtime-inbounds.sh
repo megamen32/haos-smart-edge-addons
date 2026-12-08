@@ -25,6 +25,7 @@ lan_world_outbound="${20:?missing LAN world outbound}"
 proxy_users_file="${21:?missing proxy users file}"
 ai_route_enabled="${22:?missing AI route enabled}"
 ai_domains_csv="${23:-openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com}"
+telegram_tcp_outbound="${24:-}"
 clash_api_address="${CLASH_API_ADDRESS:-127.0.0.1:9095}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 openai_policy="${OPENAI_US_POLICY_PATH:-$script_dir/../../etc/transparent-smart-edge/openai-us-policy.json}"
@@ -58,6 +59,7 @@ jq \
   --arg lan_world_outbound "$lan_world_outbound" \
   --argjson ai_route_enabled "$ai_route_enabled" \
   --arg ai_domains "$ai_domains_csv" \
+  --arg telegram_tcp_outbound "$telegram_tcp_outbound" \
   --arg clash_api "$clash_api_address" \
   --slurpfile proxy_auth "$proxy_users_file" '
   def lan_http($tag; $port):
@@ -85,10 +87,16 @@ jq \
       | ([.outbounds[]?.tag]) as $known
       | ([$wanted[] | select(. as $t | ($known | index($t)) != null)]) as $members
       | if ($members | length) == 0 then error("no native Telegram route candidates") else . end
+      | if $telegram_tcp_outbound != "" then
+          if ($known | index($telegram_tcp_outbound)) == null then error("missing Telegram TCP outbound") else . end
+        else . end
       | .outbounds += [{type:"selector",tag:"telegram-route",outbounds:$members,default:$members[0],interrupt_exist_connections:false}]
       | .experimental = ((.experimental // {}) + {clash_api:{external_controller:$clash_api}})
       | .inbounds += [{type:"tproxy",tag:"telegram-tproxy",listen:"0.0.0.0",listen_port:$telegram_port}]
-      | .route.rules = ([{inbound:["telegram-tproxy"],outbound:"telegram-route"}] + .route.rules)
+      | .route.rules = ((if $telegram_tcp_outbound != "" then
+          [{inbound:["telegram-tproxy"],network:["tcp"],outbound:$telegram_tcp_outbound},
+           {inbound:["telegram-tproxy"],network:["udp"],outbound:"telegram-route"}]
+        else [{inbound:["telegram-tproxy"],outbound:"telegram-route"}] end) + .route.rules)
     else . end
   | if $ai_route_enabled then
       ([$lan_fi_outbound, $lan_de_outbound] | map(select(. != "")) | reduce .[] as $x ([]; if index($x) then . else . + [$x] end)) as $ai_candidates

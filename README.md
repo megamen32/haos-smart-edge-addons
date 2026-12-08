@@ -19,9 +19,14 @@ Runs SmartDNS, a transparent TLS edge, and a pinned sing-box transport in one
 Supervisor-managed container. Runtime transport credentials are not stored in
 this repository or its container image.
 
-The current image is built by this repository's own workflow
-(`.github/workflows/build-haos-addon.yaml`) and published as
-`ghcr.io/megamen32/vpn-panel-haos-smart-edge`; the HAOS supervisor pulls
-that image by the add-on version. This repository owns both the add-on
-source and the HAOS Store metadata, and there is no second image publisher.
+The image is built from the canonical VPN Panel repository
+(`megamen32/vpn-panel-private`, `deploy/haos/transparent-smart-edge-addon`)
+and published as `ghcr.io/megamen32/vpn-panel-haos-smart-edge`. This public
+repository owns the HAOS Store metadata and retains a matching compatibility
+source snapshot. Supervisor pulls the verified image by the app version.
+
+The legacy image workflow in this public repository is disabled. Keep exactly
+one publisher: verify the private image build and digest before advancing Store
+metadata. Do not re-enable this workflow while the private publisher is active.
+Runtime policy and transport credentials remain in private app data.
 

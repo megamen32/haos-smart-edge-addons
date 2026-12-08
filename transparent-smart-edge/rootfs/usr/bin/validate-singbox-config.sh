@@ -22,6 +22,7 @@ lan_world_enabled="${17:-false}"
 lan_world_port="${18:-3125}"
 lan_world_outbound_tag="${19:-world-auto}"
 ai_route_enabled="${20:-false}"
+telegram_tcp_outbound="${21:-}"
 clash_api_address="${CLASH_API_ADDRESS:-127.0.0.1:9095}"
 singbox_bin="${SING_BOX_BIN:-/usr/bin/sing-box}"
 
@@ -50,6 +51,7 @@ if ! jq -e \
     --argjson lan_world_port "$lan_world_port" \
     --arg lan_world_tag "$lan_world_outbound_tag" \
     --argjson ai_enabled "$ai_route_enabled" \
+    --arg telegram_tcp_tag "$telegram_tcp_outbound" \
     --arg clash_api "$clash_api_address" \
     '. as $root
      | def by_tag($wanted): [$root.outbounds[]? | select(.tag == $wanted)];
@@ -81,7 +83,13 @@ if ! jq -e \
      and (if any(.inbounds[]?; .tag == "telegram-tproxy") then
             ([.outbounds[]? | select(.tag == "telegram-route" and .type == "selector" and .interrupt_exist_connections == false)] | length) == 1
             and all((by_tag("telegram-route")[0].outbounds[]); valid_target(.))
-            and ([.route.rules[]? | select(.outbound == "telegram-route" and ((.inbound // []) | index("telegram-tproxy")))] | length) == 1
+            and (if $telegram_tcp_tag == "" then
+                   ([.route.rules[]? | select(.outbound == "telegram-route" and ((.inbound // []) | index("telegram-tproxy")))] | length) == 1
+                else
+                   valid_target($telegram_tcp_tag)
+                   and ([.route.rules[]? | select(.outbound == $telegram_tcp_tag and ((if ((.network // []) | type) == "array" then ((.network // []) | index("tcp")) != null else (.network == "tcp") end)) and (((.inbound // []) | index("telegram-tproxy")) != null))] | length) == 1
+                   and ([.route.rules[]? | select(.outbound == "telegram-route" and (if ((.network // []) | type) == "array" then ((.network // []) | index("udp")) != null else (.network == "udp") end) and (((.inbound // []) | index("telegram-tproxy")) != null))] | length) == 1
+                end)
           else true end)
      and (if $lan_us_enabled then
             valid_target($lan_us_tag)

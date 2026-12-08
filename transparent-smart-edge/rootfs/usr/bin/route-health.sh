@@ -63,16 +63,7 @@ lane_field() { # state tag field
 }
 
 probe_lane() { # port -> "ok <seconds>" | "err"
-    local out code trace country=unknown seconds
-    if [[ "$PROBE_KIND" == openai ]]; then
-        # Probe the same exact private per-exit inbound for country and service.
-        # No auth, conversations, cookies, retries or direct-route fallback.
-        trace="$("$CURL" -fsS --noproxy '' --max-filesize 8192 -m 6 \
-          -x "http://127.0.0.1:$1" "$OPENAI_COUNTRY_URL" 2>/dev/null)" || trace=""
-        # Unknown geography cannot qualify for US priority; a working tunnel
-        # may still be used as a fallback when no verified US exit is healthy.
-        country="$(printf '%s\n' "$trace" | tr -d '\r' | awk -F= '$1=="loc" {count++; if (NF==2 && length($2)==2 && $2 ~ /^[A-Z][A-Z]$/ && $2!="XX" && $2!="ZZ") loc=$2} END {print (count==1 && loc!="") ? loc : "unknown"}')"
-    fi
+    local out code seconds
     if [[ "$PROBE_KIND" == telegram ]]; then
         "$TELEGRAM_PROBE" -proxy "127.0.0.1:$1" -timeout 3s 2>/dev/null || printf 'err'
         return
@@ -81,8 +72,7 @@ probe_lane() { # port -> "ok <seconds>" | "err"
     code="${out%% *}"
     seconds="${out##* }"
     if [[ "$code" =~ ^2[0-9][0-9]$ && "$seconds" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-        if [[ "$PROBE_KIND" == openai ]]; then printf 'ok %s %s' "$seconds" "$country";
-        else printf 'ok %s' "$seconds"; fi
+        printf 'ok %s' "$seconds"
     else printf 'err'; fi
 }
 
@@ -117,8 +107,8 @@ score_of() { # ewma_ms err_streak -> score
 }
 
 round() {
-    local state chosen all_fail line="" best_tag="" best_score=0 best_priority=2 any_ok=false
-    local spec tag port res ms ewma errs oks score country priority seconds
+    local state chosen all_fail line="" best_tag="" best_score=0 any_ok=false
+    local spec tag port res ms ewma errs oks score seconds
     state="$(state_read)"
     chosen="$(jq -r '.chosen // empty' <<<"$state" 2>/dev/null)"
     all_fail="$(jq -r '.all_fail_rounds // 0' <<<"$state" 2>/dev/null)"
@@ -127,7 +117,6 @@ round() {
         tag="${spec%%:*}"
         port="${spec##*:}"
         res="$(probe_lane "$port")"
-        country=unknown; priority=1
         ewma="$(lane_field "$state" "$tag" ewma_ms)"; ewma="${ewma%%.*}"
         [[ "$ewma" =~ ^[0-9]+$ ]] || ewma=0
         errs="$(lane_field "$state" "$tag" err_streak)"
@@ -136,10 +125,6 @@ round() {
         [[ "$oks" =~ ^[0-9]+$ ]] || oks=0
         if [[ "$res" == ok* ]]; then
             seconds="${res#ok }"
-            if [[ "$PROBE_KIND" == openai ]]; then
-                country="${seconds##* }"; seconds="${seconds% *}"
-                [[ "$country" == US ]] && priority=0
-            fi
             ms="$(awk -v t="$seconds" 'BEGIN { printf "%.0f", t * 1000 }')"
             if (( ewma == 0 )); then ewma=$ms; else ewma=$(( (7 * ewma + 3 * ms) / 10 )); fi
             oks=$((oks + 1)); errs=0
@@ -151,15 +136,12 @@ round() {
             ms=0
         fi
         state="$(jq --arg t "$tag" --argjson e "$ewma" --argjson r "$errs" --argjson o "$oks" \
-            --arg country "$country" '.lanes[$t] = {ewma_ms:$e, err_streak:$r, ok_streak:$o, country:$country}' <<<"$state")"
+            '.lanes[$t] = {ewma_ms:$e, err_streak:$r, ok_streak:$o}' <<<"$state")"
         line+="${tag}=${ms}ms/$([[ "$res" == ok* ]] && printf 'ok' || printf "err${errs}") "
         score="$(score_of "$ewma" "$errs")"
         if [[ "$res" == ok* ]]; then
-            # Geographic preference is lexicographic, not a latency penalty:
-            # any healthy US exit outranks every non-US/unknown exit.
-            if [[ -z "$best_tag" ]] || (( priority < best_priority )) ||
-               { (( priority == best_priority )) && (( score < best_score )); }; then
-                best_tag="$tag"; best_score=$score; best_priority=$priority
+            if [[ -z "$best_tag" ]] || (( score < best_score )); then
+                best_tag="$tag"; best_score=$score
             fi
         fi
     done
@@ -167,25 +149,13 @@ round() {
     if [[ "$any_ok" != true ]]; then
         all_fail=$((all_fail + 1))
         state="$(jq --argjson a "$all_fail" '.all_fail_rounds = $a' <<<"$state")"
-        if [[ "$PROBE_KIND" == openai ]]; then
-            state="$(jq '.available = false | .selection_verified = false | .country = "unknown" | .fallback = null' <<<"$state")"
-            if [[ "$(clash_get_now)" == openai-us-blocked ]] || \
-               { clash_select openai-us-blocked && [[ "$(clash_get_now)" == openai-us-blocked ]]; }; then
-                state="$(jq '.chosen = "openai-us-blocked" | .selection_verified = true' <<<"$state")"
-            fi
-            log "OpenAI: no healthy proxy exit in any configured region; local reject (no direct fallback)"
-        fi
         state_write "$state"
         log "round: $line| ALL LANES FAILING (${all_fail}/${ALL_FAIL_ROUNDS_TO_RESTART})"
         log "${SELECTOR}: upstreams unavailable; preserving the local stack and existing streams"
         return 0
     fi
     state="$(jq '.all_fail_rounds = 0' <<<"$state")"
-    if [[ "$PROBE_KIND" == openai ]]; then
-        state="$(jq '.available = true | .preference = "US-first" | .selection_verified = false' <<<"$state")"
-    fi
-
-    local now cur_tag cur_ewma cur_errs cur_oks cur_score best_oks action cur_country cur_priority
+    local now cur_tag cur_ewma cur_errs cur_oks cur_score best_oks action
     now="$(clash_get_now)"
     [[ -n "$now" ]] || now="$chosen"
     cur_tag="$now"
@@ -194,18 +164,8 @@ round() {
     cur_oks="$(lane_field "$state" "$cur_tag" ok_streak)"
     cur_score="$(score_of "${cur_ewma:-0}" "${cur_errs:-0}")"
     best_oks="$(lane_field "$state" "$best_tag" ok_streak)"
-    cur_country="$(lane_field "$state" "$cur_tag" country)"; cur_priority=1
-    if [[ "$PROBE_KIND" == openai ]]; then
-        [[ "$cur_country" == US ]] && cur_priority=0
-        [[ " $LANES " == *" $cur_tag:"* ]] || cur_oks=0
-    fi
-
     action="keep"
     if [[ -z "$cur_tag" || "${cur_oks:-0}" -eq 0 ]]; then
-        action="switch"
-    elif [[ "$PROBE_KIND" == openai ]] && (( best_priority < cur_priority )); then
-        # Return from FI/DE/another fallback as soon as a US exit proves
-        # healthy, even if its RTT is higher. Hysteresis applies within a tier.
         action="switch"
     elif [[ "$STICKY" != true && "$best_tag" != "$cur_tag" ]] && (( best_oks >= 2 )); then
         if (( cur_score == 0 )) || (( SWITCH_RATIO_DEN * best_score <= SWITCH_RATIO_NUM * cur_score )); then
@@ -214,7 +174,7 @@ round() {
     fi
 
     if [[ "$action" == switch && -n "$best_tag" && "$best_tag" != "$cur_tag" ]]; then
-        if clash_select "$best_tag" && { [[ "$PROBE_KIND" != openai ]] || [[ "$(clash_get_now)" == "$best_tag" ]]; }; then
+        if clash_select "$best_tag"; then
             state="$(jq --arg c "$best_tag" '.chosen = $c' <<<"$state")"
             log "SWITCH ${SELECTOR} -> ${best_tag} (from ${cur_tag:-none}, score ${cur_score}ms -> ${best_score}ms) | $line"
         else
@@ -223,22 +183,48 @@ round() {
     else
         log "round: $line| chosen=${cur_tag:-none} best=${best_tag}(${best_score}ms) -> keep"
     fi
-    if [[ "$PROBE_KIND" == openai ]]; then
-        local verified_now
-        verified_now="$(clash_get_now)"
-        if [[ "$(lane_field "$state" "$verified_now" ok_streak)" =~ ^[1-9][0-9]*$ ]] && \
-           [[ " $LANES " == *" $verified_now:"* ]]; then
-            state="$(jq --arg c "$verified_now" '.chosen = $c | .selection_verified = true
-              | .country = .lanes[$c].country | .fallback = (.country != "US")' <<<"$state")"
-        fi
-    fi
     state_write "$state"
 }
 
+# The expensive checks have a separate process and never delay Telegram or the regional probes.
+codex_lanes=""
+codex_generation=""
+codex_pid=""
+codex_light_ready=false
+codex_round() {
+    [[ -x /usr/bin/codex-route-health && "$ONCE" != true ]] || return 0
+    local snapshot
+    snapshot="$(mktemp /run/.openai-codex-probes.XXXXXX)" || return 1
+    if ! printf '%s\n%s\n' "$codex_generation" "$codex_lanes" >"$snapshot" || ! mv -f "$snapshot" /run/openai-codex-probes; then
+        rm -f "$snapshot"
+        return 1
+    fi
+    # Release a previous leaf override immediately if the shared policy is unavailable.
+    # A worker already sampling rechecks both live selectors and the snapshot before any PUT.
+    if [[ -z "$codex_lanes" ]] || jq -e '.chosen == "openai-us-blocked" and .selection_verified == true' "$OPENAI_STATE" >/dev/null 2>&1; then
+        local SELECTOR=openai-codex-route selected
+        selected="$(clash_get_now)"
+        if [[ -n "$selected" && "$selected" != openai-us-route ]]; then
+            clash_select openai-us-route || log 'cannot release Codex override'
+        fi
+    fi
+    [[ "$codex_light_ready" == true ]] || return 0
+    if [[ -z "$codex_pid" ]] || ! kill -0 "$codex_pid" 2>/dev/null; then
+        /usr/bin/codex-route-health &
+        codex_pid=$!
+    fi
+}
+
 openai_round() {
+    codex_light_ready=false
+    codex_lanes=""
+    codex_generation=""
     local SELECTOR=openai-us-route STATE_PATH="$OPENAI_STATE" PROBE_KIND=openai STICKY=false
-    local LANES PROBE_URL OPENAI_COUNTRY_URL
+    local LANES PROBE_URL OPENAI_COUNTRY_URL runtime_digest
     [[ -s "$OPENAI_CONFIG" ]] || return 0
+    codex_generation="$(stat -c '%Y:%i:%s' "$OPENAI_CONFIG")" || return 1
+    runtime_digest="$(sha256sum "$OPENAI_CONFIG")" || return 1
+    runtime_digest="${runtime_digest%% *}"
     # Read only nonsecret tags/ports. Probes bypass the selector itself.
     LANES="$(jq -er '
       . as $r
@@ -275,7 +261,12 @@ openai_round() {
         log 'OpenAI health URL policy invalid; no arbitrary probes'
         return 1
     }
-    round
+    local -a validated_lanes
+    read -r -a validated_lanes <<<"$LANES"
+    codex_lanes="$LANES"
+    python3 "$SCRIPT_DIR/../lib/bez/openai_route.py" --clash "$CLASH_API" \
+        --expected-digest "$runtime_digest" --config "$OPENAI_CONFIG" --state "$OPENAI_STATE" "${validated_lanes[@]}" || return 1
+    codex_light_ready=true
 }
 
 telegram_round() {
@@ -301,6 +292,7 @@ main() {
     while true; do
         if [[ "$AI_ENABLED" == true ]]; then round; fi
         openai_round
+        codex_round
         if [[ "$TELEGRAM_ENABLED" == true ]]; then telegram_round; fi
         [[ "$ONCE" == true ]] && break
         sleep "$INTERVAL"

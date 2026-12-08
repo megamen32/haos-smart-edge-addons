@@ -31,9 +31,14 @@ exit 0
 SH
     cat >"$dir/policy-stub.sh" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >>"$(dirname "$0")/apply.log"
-if [[ -f "$(dirname "$0")/apply-fails" ]]; then exit 77; fi
-touch "$(dirname "$0")/../nft-table-present" "$(dirname "$0")/../route-table-present"
+dir="$(dirname "$0")"
+if [[ "${2:-}" == "--present" ]]; then
+    [[ -f "$dir/nft-table-present" && -f "$dir/route-table-present" ]]
+    exit $?
+fi
+printf '%s\n' "$@" >>"$dir/apply.log"
+if [[ -f "$dir/apply-fails" ]]; then exit 77; fi
+touch "$dir/nft-table-present" "$dir/route-table-present"
 exit 0
 SH
     chmod 0755 "$dir/bin/nft" "$dir/bin/ip" "$dir/policy-stub.sh"

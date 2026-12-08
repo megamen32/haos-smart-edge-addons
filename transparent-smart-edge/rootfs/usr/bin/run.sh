@@ -61,6 +61,8 @@ LAN_WORLD_PROXY_ENABLED="$(option lan_world_proxy_enabled true)"
 LAN_WORLD_PROXY_PORT="$(option lan_world_proxy_port 3125)"
 LAN_WORLD_PROXY_OUTBOUND_TAG="$(option lan_world_proxy_outbound_tag world-auto)"
 AI_ROUTE_ENABLED="$(option ai_route_enabled true)"
+AI_DOMAINS_CSV="$(option ai_domains_csv openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com)"
+TELEGRAM_TCP_OUTBOUND_TAG="$(option telegram_tcp_outbound_tag "")"
 SMART_DNS_SYNC_URL="$(option smartdns_sync_url http://192.168.2.100:30130/api/internal/smart-dns/clients)"
 
 require_port dns_port "$DNS_PORT"
@@ -99,6 +101,9 @@ fi
 
 singbox_enabled=0
 if [[ -s "$SINGBOX_CONFIG_PATH" ]]; then
+    if [[ -z "$TELEGRAM_TCP_OUTBOUND_TAG" ]] && jq -e '.outbounds[]? | select(.tag == "telegram-proxy5-panel")' "$SINGBOX_CONFIG_PATH" >/dev/null; then
+        TELEGRAM_TCP_OUTBOUND_TAG="telegram-proxy5-panel"
+    fi
     /usr/bin/configure-runtime-inbounds.sh \
       "$SINGBOX_CONFIG_PATH" "$SINGBOX_RUNTIME_PATH.tmp" \
       "$TELEGRAM_TPROXY_ENABLED" "$TELEGRAM_TPROXY_PORT" "$TELEGRAM_OUTBOUND_TAG" \
@@ -108,10 +113,12 @@ if [[ -s "$SINGBOX_CONFIG_PATH" ]]; then
       "$LAN_RU_PROXY_ENABLED" "$LAN_RU_PROXY_PORT" "$LAN_RU_PROXY_OUTBOUND_TAG" \
       "$LAN_WORLD_PROXY_ENABLED" "$LAN_WORLD_PROXY_PORT" "$LAN_WORLD_PROXY_OUTBOUND_TAG" \
       "$PROXY_USERS_FILE" \
-      "$AI_ROUTE_ENABLED"
+      "$AI_ROUTE_ENABLED" \
+      "$AI_DOMAINS_CSV" \
+      "${TELEGRAM_TCP_OUTBOUND_TAG}"
     chmod 0600 "$SINGBOX_RUNTIME_PATH.tmp"
     mv -f "$SINGBOX_RUNTIME_PATH.tmp" "$SINGBOX_RUNTIME_PATH"
-    /usr/bin/validate-singbox-config.sh "$SINGBOX_RUNTIME_PATH" "$SINGBOX_INTERNAL_PORT" "$SINGBOX_OUTBOUND_TAG" "$TELEGRAM_OUTBOUND_TAG" "$LAN_US_PROXY_ENABLED" "$LAN_US_PROXY_PORT" "$LAN_US_PROXY_OUTBOUND_TAG" "$LAN_DE_PROXY_ENABLED" "$LAN_DE_PROXY_PORT" "$LAN_DE_PROXY_OUTBOUND_TAG" "$LAN_FI_PROXY_ENABLED" "$LAN_FI_PROXY_PORT" "$LAN_FI_PROXY_OUTBOUND_TAG" "$LAN_RU_PROXY_ENABLED" "$LAN_RU_PROXY_PORT" "$LAN_RU_PROXY_OUTBOUND_TAG" "$LAN_WORLD_PROXY_ENABLED" "$LAN_WORLD_PROXY_PORT" "$LAN_WORLD_PROXY_OUTBOUND_TAG" "$AI_ROUTE_ENABLED"
+    /usr/bin/validate-singbox-config.sh "$SINGBOX_RUNTIME_PATH" "$SINGBOX_INTERNAL_PORT" "$SINGBOX_OUTBOUND_TAG" "$TELEGRAM_OUTBOUND_TAG" "$LAN_US_PROXY_ENABLED" "$LAN_US_PROXY_PORT" "$LAN_US_PROXY_OUTBOUND_TAG" "$LAN_DE_PROXY_ENABLED" "$LAN_DE_PROXY_PORT" "$LAN_DE_PROXY_OUTBOUND_TAG" "$LAN_FI_PROXY_ENABLED" "$LAN_FI_PROXY_PORT" "$LAN_FI_PROXY_OUTBOUND_TAG" "$LAN_RU_PROXY_ENABLED" "$LAN_RU_PROXY_PORT" "$LAN_RU_PROXY_OUTBOUND_TAG" "$LAN_WORLD_PROXY_ENABLED" "$LAN_WORLD_PROXY_PORT" "$LAN_WORLD_PROXY_OUTBOUND_TAG" "$AI_ROUTE_ENABLED" "$TELEGRAM_TCP_OUTBOUND_TAG"
     singbox_enabled=1
 elif [[ "$REQUIRE_SINGBOX_CONFIG" == true || "$DNS_PORT" == 53 || "$EDGE_PORT" == 443 ]]; then
     printf 'missing %s; refusing final-port startup without a validated transport\n' "$SINGBOX_CONFIG_PATH" >&2
@@ -240,8 +247,8 @@ route_health_pid=""
 if [[ "$singbox_enabled" == 1 && ( "$AI_ROUTE_ENABLED" == true || "$TELEGRAM_TPROXY_ENABLED" == true ) ]]; then
     (
         while true; do
-            /usr/bin/route-health.sh
-            status="$?"
+            status=0
+            /usr/bin/route-health.sh || status="$?"
             printf 'route-health: loop exited with status %s; restarting in 5s\n' "$status" >&2
             sleep 5
         done
@@ -277,9 +284,7 @@ fi
 if [[ -n "$tproxy_watchdog_pid" ]]; then
     child_pids+=("$tproxy_watchdog_pid")
 fi
-if [[ -n "${route_health_pid:-}" ]]; then
-    child_pids+=("$route_health_pid")
-fi
+# AutoHeal is independently supervised above. Its failure must not stop DNS, sing-box or Smart Edge.
 wait -n "${child_pids[@]}"
 status="$?"
 set -e

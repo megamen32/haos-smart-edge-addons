@@ -7,8 +7,6 @@
 set -euo pipefail
 
 POLICY_BIN="${POLICY_BIN:-/usr/bin/telegram-tproxy-policy.sh}"
-TABLE="${TABLE:-telegram_transparent}"
-MARKED_TABLE="${MARKED_TABLE:-100}"
 
 usage() {
     printf 'usage: telegram-tproxy-watchdog.sh PORT [interval-seconds] [--once]\n' >&2
@@ -41,8 +39,7 @@ done
 interval="${interval:-15}"
 
 policy_present() {
-    nft list table "inet $TABLE" >/dev/null 2>&1 \
-        && ip route show table "$MARKED_TABLE" 2>/dev/null | grep -q '^local'
+    "$POLICY_BIN" "$port" --present >/dev/null 2>&1
 }
 
 state=ok

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "preferredCountry": "US",
+  "preferredCountry": "auto",
   "fallback": "healthy-tunnel",
   "suffixes": [
     "openai.com",

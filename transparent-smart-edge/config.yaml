@@ -1,5 +1,5 @@
 name: "Bezrabotnyi Transparent Smart Edge"
-version: "0.1.33"
+version: "0.1.36"
 slug: bezrabotnyi_transparent_smart_edge
 description: "Supervisor-managed VPN Panel SmartDNS, sing-box, and transparent TLS edge"
 url: "https://github.com/megamen32/haos-smart-edge-addons/tree/main/transparent-smart-edge"
@@ -21,7 +21,7 @@ options:
   edge_ipv4: "192.168.2.1"
   singbox_internal_port: 23128
   singbox_outbound_tag: "world-auto"
-  telegram_outbound_tag: "us-reality"
+  telegram_outbound_tag: "telegram-auto"
   require_singbox_config: false
   telegram_tproxy_enabled: false
   telegram_tproxy_port: 12555
@@ -89,8 +89,9 @@ schema:
   public_tls_key_file: "str"
 
 panel_icon: "mdi:shield-link-variant"
-# Built and published from THIS repository by
-# .github/workflows/build-haos-addon.yaml. No tag here: the supervisor
+# Built and published by vpn-panel-private through
+# .github/workflows/build-haos-addon.yaml. The public Store is packaging only.
+# No tag here: the supervisor
 # rejects a tagged image in config.yaml and appends `version:` itself.
 # it here. Leaving this unset makes the supervisor build the add-on on a VM
 # with 3.7 GiB of RAM and no swap, which starves the live healthcheck badly
