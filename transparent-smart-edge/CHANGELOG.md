@@ -1,3 +1,8 @@
+## 0.1.43
+
+- Build the public image from public source without substituting installation addresses.
+- Configure the synthetic DNS answer, panel sync URL and LAN DNS peers in add-on options before updating. Missing required settings are named in the startup log.
+
 ## 0.1.42
 
 - Choose the regional AI and Telegram lanes by the same Rust rule as the client on a computer: a healthy lane stays until another one is three times faster, and by at least 50 ms, in two rounds in a row. `ROUTE_HEALTH_SWITCH_GAIN_PERCENT` sets another gain. The 30 percent rule and its smoothed latency are gone.
@@ -18,7 +23,7 @@
 
 - Migrate copied standalone loopback DNS listeners and legacy public DoH aliases out of the edge target base before generating runtime configuration.
 - Persist and back up listener-only migrations even when independent upstream settings already match; keep native standalone DNS listeners unchanged.
-- Correct the first-start conflict exposed when 0.1.39 loaded a legacy HAOS base copied from server-100.
+- Correct the first-start conflict exposed when 0.1.39 loaded a legacy HAOS base copied from the standalone resolver.
 - Preserve the validated policy revision, dual-target delivery and resolver/TLS fixes from 0.1.39.
 
 ## 0.1.39

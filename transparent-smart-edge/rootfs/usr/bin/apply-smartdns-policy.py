@@ -18,7 +18,6 @@ import urllib.request
 
 REVISION = re.compile(r"^[0-9a-f]{64}$")
 POLICY_KEYS = ("rules", "policyRevision", "defaultRoute", "localDefaultRoute", "sync")
-LAN_DNS_PEERS = {"192.168.2.1", "192.168.2.101", "192.168.2.5", "192.168.2.100", "127.0.0.1", "::1", "0.0.0.0"}
 
 
 def project_policy(target, source):
@@ -28,6 +27,14 @@ def project_policy(target, source):
     for key in POLICY_KEYS:
         if key in source:
             result[key] = copy.deepcopy(source[key])
+    # A projected target owns its sync settings and its DNS serving pool.
+    # Older standalone targets without a projection keep their legacy policy API.
+    if "lanDnsPeers" in target:
+        if "sync" in target:
+            result["sync"] = copy.deepcopy(target["sync"])
+        else:
+            result.pop("sync", None)
+    peers = target.get("lanDnsPeers", [])
     for key in ("directDns", "fallbackDns"):
         if key == "fallbackDns" and not result.get("fallbackEnabled", False):
             continue
@@ -36,7 +43,7 @@ def project_policy(target, source):
             address = ipaddress.ip_address(host)
         except ValueError:
             raise ValueError(f"{key} requires a public IP literal without hostname bootstrap") from None
-        if host in LAN_DNS_PEERS or not address.is_global or address.is_multicast or address.is_reserved:
+        if str(address) in peers or not address.is_global or address.is_multicast or address.is_reserved:
             raise ValueError(f"{key} must have an independent upstream outside the LAN serving pool")
     return result
 
@@ -116,6 +123,12 @@ def apply(args, payload):
             for key in ("defaultClientId", "clients", "edgeAuth", "edgeProfiles", "staticA", "staticASuffix", "staticAExclude"):
                 if key in payload:
                     projected[key] = copy.deepcopy(payload[key])
+            if "sync" in payload and "lanDnsPeers" in target:
+                # The bootstrap may bring a token, not a destination.
+                url = target.get("sync", {}).get("url")
+                if not url:
+                    raise ValueError("missing add-on option smartdns_sync_url for the SmartDNS sync bootstrap")
+                projected["sync"] = {**copy.deepcopy(payload["sync"]), "url": url}
         candidates = {args.config: encoded(projected)}
         pid = None
         runtime = None

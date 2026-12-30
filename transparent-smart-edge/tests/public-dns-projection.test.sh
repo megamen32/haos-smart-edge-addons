@@ -26,34 +26,21 @@ cat >"$fixture" <<'JSON'
 }
 JSON
 
-# The projection is the jq program of run.sh. It is extracted from the script
-# so the test proves the shipped behavior and not a copy of it.
-extract_filter() {
-  sed -n "/^ *'\.udpListen/,/ttl: 60}'/p" "$root/rootfs/usr/bin/run.sh" \
-    | sed "1s/^ *'//" \
-    | tr -d '\\' \
-    | sed -e 's/[[:space:]]*$//' -e '$ s/.$//'
-}
-
-filter="$(extract_filter)"
-[[ -n "$filter" ]] || { echo "the projection of run.sh was not found" >&2; exit 1; }
-
+# Exercise the projector run.sh actually calls, not a copied filter.
 project() {
   local enabled="$1" cert="$2" key="$3"
-  jq -r \
-    --arg dns_host "0.0.0.0" \
-    --argjson dns_port 53 \
-    --argjson doh_port 18053 \
-    --arg edge_ipv4 "203.0.113.1" \
-    --argjson proxy_port 23128 \
-    --arg sync_url "http://10.77.0.11:30130/api/internal/smart-dns/clients" \
-    --arg public_enabled "$enabled" \
-    --argjson public_doh_port 18054 \
-    --argjson public_dot_port 18853 \
-    --argjson public_plain_port 5354 \
-    --arg public_cert "$cert" \
-    --arg public_key "$key" \
-    "$filter" "$fixture"
+  jq -n \
+    --argjson enabled "$enabled" \
+    --arg cert "$cert" \
+    --arg key "$key" \
+    '{edge_ipv4:"203.0.113.1", lan_dns_peers:[], dns_port:53,
+      smartdns_sync_url:"http://10.77.0.11:30130/api/internal/smart-dns/clients",
+      public_dns_enabled:$enabled, public_tls_cert_file:$cert, public_tls_key_file:$key}' \
+    >"$workdir/options.json"
+  cp "$fixture" "$workdir/base.json"
+  python3 "$root/rootfs/usr/bin/project-smartdns-config.py" \
+    "$workdir/base.json" "$workdir/options.json" "$workdir/runtime.json" >/dev/null
+  cat "$workdir/runtime.json"
 }
 
 off="$(project false "" "")"

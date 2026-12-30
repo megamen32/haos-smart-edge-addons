@@ -1,5 +1,5 @@
 name: "Bezrabotnyi Transparent Smart Edge"
-version: "0.1.42"
+version: "0.1.43"
 slug: bezrabotnyi_transparent_smart_edge
 description: "Supervisor-managed VPN Panel SmartDNS, sing-box, and transparent TLS edge"
 url: "https://github.com/megamen32/haos-smart-edge-addons/tree/main/transparent-smart-edge"
@@ -18,7 +18,7 @@ options:
   doh_port: 18053
   edge_listen_host: "0.0.0.0"
   edge_port: 10443
-  edge_ipv4: "192.168.2.1"
+  edge_ipv4: ""
   singbox_internal_port: 23128
   singbox_outbound_tag: "world-auto"
   telegram_outbound_tag: "telegram-auto"
@@ -41,7 +41,8 @@ options:
   lan_ru_proxy_port: 3130
   lan_ru_proxy_outbound_tag: "direct"
   ai_route_enabled: true
-  smartdns_sync_url: "http://192.168.2.100:30130/api/internal/smart-dns/clients"
+  smartdns_sync_url: ""
+  lan_dns_peers: []
   direct_dns_host: "9.9.9.11"
   direct_dns_port: 53
   direct_dns_timeout_ms: 2000
@@ -88,6 +89,8 @@ schema:
   lan_ru_proxy_outbound_tag: "str"
   ai_route_enabled: "bool"
   smartdns_sync_url: "str"
+  lan_dns_peers:
+    - "str"
   direct_dns_host: "str"
   direct_dns_port: "int(1,65535)"
   direct_dns_timeout_ms: "int(100,30000)"
@@ -103,9 +106,8 @@ schema:
   public_tls_key_file: "str"
 
 panel_icon: "mdi:shield-link-variant"
-# Built from the audited public vpn-panel mirror through an explicit main
-# run of .github/workflows/build-haos-addon.yaml. Private source is canonical;
-# private Actions are disabled and the HAOS Store is packaging only.
+# Built from a tracked public VPN Panel revision without operator rendering.
+# The HAOS Store is packaging only.
 # No tag here: the supervisor
 # rejects a tagged image in config.yaml and appends `version:` itself.
 # it here. Leaving this unset makes the supervisor build the add-on on a VM
