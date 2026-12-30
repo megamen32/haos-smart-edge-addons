@@ -12,17 +12,30 @@ import (
 	"time"
 )
 
+// A free TCP port may be taken by somebody else's UDP socket, so another one is tried.
+func sameTCPAndUDPPort(t *testing.T) (net.Listener, *net.UDPConn, int) {
+	t.Helper()
+	var last error
+	for range 20 {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err == nil {
+			return listener, udp, port
+		}
+		listener.Close()
+		last = err
+	}
+	t.Fatal(last)
+	return nil, nil, 0
+}
+
 func TestUDPTruncationRetriesTCPOnSameUpstream(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener, udp, port := sameTCPAndUDPPort(t)
 	defer listener.Close()
-	port := listener.Addr().(*net.TCPAddr).Port
-	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer udp.Close()
 	var tcpCalls atomic.Int32
 	go func() {

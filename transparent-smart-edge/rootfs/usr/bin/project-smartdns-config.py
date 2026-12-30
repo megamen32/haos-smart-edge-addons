@@ -7,6 +7,7 @@ import fcntl
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import uuid
@@ -51,8 +52,65 @@ def upstream(options, prefix, host, port, timeout):
 RETIRED_EDGE_LISTENERS = ("loopbackDnsListen", "publicDohListen")
 
 
-def project(config, options):
+def private_dns_suffixes(values):
+    """Match the Go resolver's normalization without exposing rejected values."""
+    if not isinstance(values, list):
+        raise ValueError("privateDnsSuffixes must be an array of DNS suffixes")
+    result = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("privateDnsSuffixes entries must be DNS suffixes")
+        value = value.strip().removeprefix(".").removesuffix(".").lower()
+        labels = value.split(".")
+        if not value or len(value) > 253 or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in labels
+        ):
+            raise ValueError("privateDnsSuffixes entries must be DNS suffixes")
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("privateDnsSuffixes cannot contain literal IP addresses")
+        if value not in result:
+            result.append(value)
+    return result
+
+
+def shared_private_dns_suffixes(config, infrastructure):
+    values = config.get("privateDnsSuffixes", [])
+    if infrastructure is not None:
+        if not isinstance(infrastructure, dict) or type(infrastructure.get("version")) is not int or infrastructure["version"] != 1:
+            raise ValueError("infrastructure version must be 1")
+        routing = infrastructure.get("routing", {})
+        if not isinstance(routing, dict):
+            raise ValueError("infrastructure routing must be an object")
+        if "privateDnsSuffixes" in routing:
+            values = routing["privateDnsSuffixes"]
+    return private_dns_suffixes(values)
+
+
+def read_infrastructure(path):
+    if path is None and "VPN_PANEL_INFRA_CONFIG" in os.environ:
+        raw = os.environ["VPN_PANEL_INFRA_CONFIG"].strip()
+        if not raw:
+            raise ValueError("VPN_PANEL_INFRA_CONFIG must name a file")
+        path = Path(raw).expanduser()
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise ValueError("cannot read valid shared infrastructure JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError("shared infrastructure JSON must be an object")
+    return data
+
+
+def project(config, options, infrastructure=None):
     base = copy.deepcopy(config)
+    base["privateDnsSuffixes"] = shared_private_dns_suffixes(config, infrastructure)
     for key in RETIRED_EDGE_LISTENERS:
         base.pop(key, None)
     base["directDns"] = upstream(options, "direct_dns", "9.9.9.11", 53, 2000)
@@ -126,14 +184,16 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("options", type=Path)
     parser.add_argument("runtime", type=Path)
+    parser.add_argument("--infrastructure", type=Path, help="shared JSON containing routing.privateDnsSuffixes; otherwise VPN_PANEL_INFRA_CONFIG")
     parser.add_argument("--check", action="store_true", help="validate and show safe network projection without writing")
     args = parser.parse_args()
+    infrastructure = read_infrastructure(args.infrastructure)
     with (args.config.parent / ".smartdns-config.lock").open("a+") as lock:
         os.chmod(lock.name, 0o600)
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         original = json.loads(args.config.read_text())
         options = json.loads(args.options.read_text())
-        base, runtime = project(original, options)
+        base, runtime = project(original, options, infrastructure)
         keys = ("directDns", "fallbackEnabled", "fallbackDns")
         upstream_changed = any(base.get(key) != original.get(key) for key in keys)
         removed_listeners = [key for key in RETIRED_EDGE_LISTENERS if key in original]
@@ -149,6 +209,7 @@ def main():
             atomic_json(args.runtime, runtime)
         print(json.dumps({
             "checkOnly": args.check,
+            "privateDnsSuffixCount": len(runtime["privateDnsSuffixes"]),
             "upstreamMigration": upstream_changed,
             "listenerMigration": bool(removed_listeners),
             "removedListenerFields": removed_listeners,

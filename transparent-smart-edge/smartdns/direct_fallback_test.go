@@ -7,10 +7,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -248,11 +252,12 @@ func TestUnhealthyFallbackStaysClosed(t *testing.T) {
 func TestPrivateNamesNeverUseFallback(t *testing.T) {
 	for _, name := range []string{
 		"nas.lan", "host.home", "mybox.ts.net", "1.2.3.4.in-addr.arpa",
-		"panel.bezrabotnyi.com", "router.local",
+		"panel.private.example", "router.local",
 	} {
 		primary := upstreamCfg{Host: "127.0.0.1", Port: 1, TimeoutMS: 100}
 		dotAddr, probes, queries := dotFixture(t, 0)
 		rt := fallbackRuntime(t, dotAddr, primary)
+		rt.privateDNSSuffixes = []string{"private.example"}
 		_, _ = rt.resolveWithFallback(dnsAQuery(name, 0x2105), "direct")
 		if n := probes(); n != 0 {
 			t.Fatalf("%s: fallback probe attempted, want 0", name)
@@ -285,7 +290,7 @@ func TestPrivateNameChecker(t *testing.T) {
 		"example.com": false, "cloudflare-dns.com": false, "": true,
 	}
 	for name, want := range cases {
-		if got := isPrivateDNSName(name); got != want {
+		if got := isPrivateDNSName(name, nil); got != want {
 			t.Fatalf("isPrivateDNSName(%q) = %v, want %v", name, got, want)
 		}
 	}
@@ -320,6 +325,73 @@ func TestDirectFallbackPreservesNXDOMAINAndRetriesInvalidOrRefused(t *testing.T)
 				if firstA(t, answer) != "93.184.216.34" || queries() != 1 {
 					t.Fatal("transient/invalid DNS answer did not fall back")
 				}
+			}
+		})
+	}
+}
+
+func TestPrivateDNSConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		values     []string
+		configured bool
+	}{
+		{name: "unset"},
+		{name: "empty", values: []string{}},
+		{name: "configured", values: []string{" .Private.Example. ", "private.example"}, configured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := map[string]any{}
+			if tc.values != nil {
+				doc["privateDnsSuffixes"] = tc.values
+			}
+			data, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, rt, err := loadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.configured && !reflect.DeepEqual(cfg.PrivateSuffixes, []string{"private.example"}) {
+				t.Fatalf("private suffix normalization = %#v", cfg.PrivateSuffixes)
+			}
+			for _, host := range []string{"private.example", "Host.Private.Example."} {
+				if got := isPrivateDNSName(host, rt.privateDNSSuffixes); got != tc.configured {
+					t.Fatalf("private protection for %q = %v, want %v", host, got, tc.configured)
+				}
+			}
+			for _, host := range []string{"example.com", "notprivate.example", "private.example.com"} {
+				if isPrivateDNSName(host, rt.privateDNSSuffixes) {
+					t.Fatalf("unrelated public name %q incorrectly excluded from fallback", host)
+				}
+			}
+			for _, host := range []string{"nas.lan", "host.ts.net", "1.0.0.127.in-addr.arpa"} {
+				if !isPrivateDNSName(host, rt.privateDNSSuffixes) {
+					t.Fatalf("standard private name %q lost protection", host)
+				}
+			}
+		})
+	}
+}
+
+func TestPrivateDNSConfigRejectsMalformedSuffixes(t *testing.T) {
+	for _, value := range []string{"", ".", "*.example.com", "https://example.com", "127.0.0.1", "bad..example"} {
+		t.Run(value, func(t *testing.T) {
+			data, err := json.Marshal(map[string]any{"privateDnsSuffixes": []string{value}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := loadConfig(path); err == nil {
+				t.Fatal("invalid private DNS suffix was accepted")
 			}
 		})
 	}

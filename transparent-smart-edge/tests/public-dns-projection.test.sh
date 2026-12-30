@@ -14,13 +14,13 @@ fixture="$workdir/config.json"
 cat >"$fixture" <<'JSON'
 {
   "edgeProfiles": {
-    "public": {"enabled": true, "ipv4": "185.240.120.152", "ttl": 60},
+    "public": {"enabled": true, "ipv4": "192.0.2.10", "ttl": 60},
     "local": {"enabled": true, "ipv4": "203.0.113.1", "ttl": 60}
   },
-  "udpListen": {"host": "192.168.2.100", "port": 53, "profile": "local"},
+  "udpListen": {"host": "10.77.0.11", "port": 53, "profile": "local"},
   "dohListen": {"host": "127.0.0.1", "port": 8053, "profile": "public"},
   "dotListen": {"host": "127.0.0.1", "port": 8853, "profile": "public"},
-  "publicDnsListen": {"host": "192.168.2.100", "port": 5354, "profile": "public"},
+  "publicDnsListen": {"host": "10.77.0.11", "port": 5354, "profile": "public"},
   "tls": {"certFile": "/old/cert.pem", "keyFile": "/old/key.pem"},
   "sync": {"url": "http://old"}
 }
@@ -46,7 +46,7 @@ project() {
     --argjson doh_port 18053 \
     --arg edge_ipv4 "203.0.113.1" \
     --argjson proxy_port 23128 \
-    --arg sync_url "http://192.168.2.100:30130/api/internal/smart-dns/clients" \
+    --arg sync_url "http://10.77.0.11:30130/api/internal/smart-dns/clients" \
     --arg public_enabled "$enabled" \
     --argjson public_doh_port 18054 \
     --argjson public_dot_port 18853 \
@@ -87,8 +87,8 @@ on="$(project true /data/certs/dns.pem /data/certs/dns.key)"
 [[ "$(jq -r '.dohTls' <<<"$on")" == "null" ]]
 [[ "$(jq -r '.proxyProtocol' <<<"$on")" == "null" ]]
 [[ "$(jq -r '.udpListen.profile' <<<"$on")" == "local" ]]
-[[ "$(jq -r '.edgeProfiles.public.ipv4' <<<"$on")" == "185.240.120.152" ]]
+[[ "$(jq -r '.edgeProfiles.public.ipv4' <<<"$on")" == "192.0.2.10" ]]
 [[ "$(jq -r '.edgeProfiles.local.ipv4' <<<"$on")" == "203.0.113.1" ]]
-[[ "$(jq -r '.sync.url' <<<"$on")" == "http://192.168.2.100:30130/api/internal/smart-dns/clients" ]]
+[[ "$(jq -r '.sync.url' <<<"$on")" == "http://10.77.0.11:30130/api/internal/smart-dns/clients" ]]
 
 printf "public DNS projection: ok\n"

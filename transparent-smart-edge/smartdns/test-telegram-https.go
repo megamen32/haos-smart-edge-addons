@@ -3,7 +3,7 @@
 // Verifies the two layers independently:
 //   1. DNS layer (the primary test): DoU / DoT / DoH all resolve the
 //      EDGE_HOST (default: t.me) to a Smart-Edge synthesized IP, and
-//      bezrabotnyi.com to a direct IP.
+//      DIRECT_NAME to a direct IP.
 //   2. HTTPS layer (best-effort): if smart-edge is reachable, opening
 //      HTTPS_URL via the synthesized IP returns real content. Skipped
 //      gracefully when smart-edge is down — that is NOT a smartdns bug.
@@ -19,14 +19,16 @@
 //
 // Usage:
 //   go run ./test-telegram-https.go
-//   SMARTDNS_HOST=10.0.0.5 go run ./test-telegram-https.go
-//   EDGE_HOST=t.me HTTPS_URL=https://example.com/ go run ./test-telegram-https.go
+//   SMARTDNS_HOST=10.77.2.45 go run ./test-telegram-https.go
+//   EDGE_HOST=t.me HTTPS_URL=https://example.org/ go run ./test-telegram-https.go
 //   SKIP_DOCKER=1 ./test-telegram-https            # after `make build`
 //
 // Env:
-//   SMARTDNS_HOST  IP/host of smartdns-go (default: 192.168.2.5)
-//   SMARTDNS_PUB   base DNS name for SNI (default: dns.bezrabotnyi.com)
-//   CID            client id (default below)
+//   SMARTDNS_HOST  IP/host of smartdns-go (required)
+//   SMARTDNS_PUB   base DNS name for SNI (required)
+//   CID            client id (required)
+//   EDGE_IPS       comma-separated Smart-Edge addresses (required)
+//   DIRECT_NAME    name that must bypass the edge (default: github.com)
 //   EDGE_HOST      hostname used for the DNS routing test — must be in
 //                  smartdns edge-map (default: t.me)
 //   HTTPS_URL      URL for the HTTPS layer (default: https://ifconfig.me/)
@@ -54,8 +56,8 @@ import (
 	"time"
 )
 
-// Smart-Edge IPs (must match main.go edge-map).
-var edgeIPs = []string{"2.27.194.118", "185.240.120.152"}
+// Smart-Edge IPs (must match edgeProfiles of the tested server).
+var edgeIPs = strings.Split(os.Getenv("EDGE_IPS"), ",")
 
 type counter struct{ pass, fail, skip int }
 
@@ -76,6 +78,7 @@ type cfg struct {
 	smartHost   string
 	smartPub    string
 	cid         string
+	directName  string
 	edgeHost    string
 	httpsURL    string
 	directHost  string
@@ -93,9 +96,10 @@ func loadCfg() cfg {
 		return def
 	}
 	c := cfg{
-		smartHost:   get("SMARTDNS_HOST", "192.168.2.5"),
-		smartPub:    get("SMARTDNS_PUB", "dns.bezrabotnyi.com"),
-		cid:         get("SMARTDNS_CID", get("CID", "4cdywvixjwy4v5vzwns366ouzvufazd24hx4j6i")),
+		smartHost:   get("SMARTDNS_HOST", ""),
+		smartPub:    get("SMARTDNS_PUB", ""),
+		cid:         get("SMARTDNS_CID", get("CID", "")),
+		directName:  get("DIRECT_NAME", "github.com"),
 		edgeHost:    get("EDGE_HOST", "t.me"),
 		httpsURL:    get("HTTPS_URL", "https://ifconfig.me/"),
 		directHost:  get("DIRECT_HOST", "1.1.1.1"),
@@ -103,6 +107,10 @@ func loadCfg() cfg {
 		doTPort:     8853,
 		doUPort:     5354,
 		edgeTimeout: 8 * time.Second,
+	}
+	if c.smartHost == "" || c.smartPub == "" || c.cid == "" || os.Getenv("EDGE_IPS") == "" {
+		fmt.Fprintln(os.Stderr, "set SMARTDNS_HOST, SMARTDNS_PUB, CID and EDGE_IPS")
+		os.Exit(2)
 	}
 	return c
 }
@@ -436,7 +444,7 @@ func main() {
 			cnt.PASS(fmt.Sprintf("smartdns TCP/%d reachable", p))
 		}
 	}
-	resp, err := queryUDP(c.smartHost, c.doUPort, buildQuery("example.com"), 5*time.Second)
+	resp, err := queryUDP(c.smartHost, c.doUPort, buildQuery("example.org"), 5*time.Second)
 	if err != nil || len(resp) < 12 {
 		cnt.FAIL(fmt.Sprintf("smartdns UDP/%d (DoU) NOT reachable: %v", c.doUPort, err))
 	} else {
@@ -492,7 +500,7 @@ func main() {
 // runDNSLayer runs a single DNS transport layer (DoU/DoT/DoH).
 //
 // For each layer we run two queries: EDGE_HOST (must hit Smart-Edge) and
-// bezrabotnyi.com (must hit direct upstream — confirms the routing split
+// DIRECT_NAME (must hit direct upstream — confirms the routing split
 // is working, not blanket-proxying everything).
 func runDNSLayer(cnt *counter, c cfg, label string, port int, sni string,
 	send func([]byte) ([]byte, error)) {
@@ -530,29 +538,29 @@ func runDNSLayer(cnt *counter, c cfg, label string, port int, sni string,
 		}
 	}
 
-	// --- bezrabotnyi.com (direct upstream, not proxied) ---
-	qDirect := buildQuery("bezrabotnyi.com")
+	// --- DIRECT_NAME (direct upstream, not proxied) ---
+	qDirect := buildQuery(c.directName)
 	resp, err = send(qDirect)
 	if err != nil {
-		cnt.FAIL(fmt.Sprintf("%s bezrabotnyi.com query error: %v", label, err))
+		cnt.FAIL(fmt.Sprintf("%s %s query error: %v", label, c.directName, err))
 		return
 	}
 	ips, rcode, qname, perr := parseAnswers(resp)
-	fmt.Printf("--- A bezrabotnyi.com (qname=%s) ---\n", qname)
+	fmt.Printf("--- A %s (qname=%s) ---\n", c.directName, qname)
 	for _, ip := range ips {
 		fmt.Printf("  %s\n", ip)
 	}
 	fmt.Printf("  RCODE=%s (%d)\n", rcodeName(rcode), rcode)
 	if perr != nil {
-		cnt.FAIL(fmt.Sprintf("%s bezrabotnyi.com parse error: %v", label, perr))
+		cnt.FAIL(fmt.Sprintf("%s %s parse error: %v", label, c.directName, perr))
 	} else if rcode != 0 {
-		cnt.FAIL(fmt.Sprintf("%s bezrabotnyi.com returned %s", label, rcodeName(rcode)))
+		cnt.FAIL(fmt.Sprintf("%s %s returned %s", label, c.directName, rcodeName(rcode)))
 	} else if edge := containsEdge(ips); edge != "" {
-		cnt.FAIL(fmt.Sprintf("%s bezrabotnyi.com should NOT resolve to Smart-Edge (got %s)", label, edge))
+		cnt.FAIL(fmt.Sprintf("%s %s should NOT resolve to Smart-Edge (got %s)", label, c.directName, edge))
 	} else if len(ips) > 0 {
-		cnt.PASS(fmt.Sprintf("%s bezrabotnyi.com resolves directly (%d answers)", label, len(ips)))
+		cnt.PASS(fmt.Sprintf("%s %s resolves directly (%d answers)", label, c.directName, len(ips)))
 	} else {
-		cnt.FAIL(fmt.Sprintf("%s bezrabotnyi.com returned 0 answers", label))
+		cnt.FAIL(fmt.Sprintf("%s %s returned 0 answers", label, c.directName))
 	}
 }
 

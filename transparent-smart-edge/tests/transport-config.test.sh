@@ -104,20 +104,44 @@ jq -e '
 jq -e '
   (.outbounds[] | select(.tag == "ai-route")) as $sel
   | $sel.type == "selector"
-  and ($sel.outbounds == ["fi-helsinki","de-regional"])
-  and ($sel.default == "fi-helsinki")
+  and ($sel.outbounds == ["ai-blocked","fi-helsinki","de-regional"])
+  and ($sel.default == "ai-blocked")
   and (.experimental.clash_api.external_controller == "127.0.0.1:9095")
   and ((([.outbounds[].tag] as $tags | [$sel.outbounds[] | select(. as $m | ($tags | index($m)) == null)] | length)) == 0)
 ' "$work_dir/runtime.json" >/dev/null
 
 jq -e '
-  (.route.rules | to_entries | map(select(.value.outbound == "ai-route")) | first | .key) as $ai
+  (.route.rules | to_entries | map(select(.value.outbound == "ai-route" and .value.inbound == null)) | first | .key) as $ai
   | (.route.rules | to_entries | map(select(((.value.inbound // []) | index("lan-ru-http")) or ((.value.inbound // []) | index("wan-ru-http")))) | map(.key) | max) as $lane_max
   | (.route.rules | to_entries | map(select((.value.inbound // []) | index("telegram-tproxy"))) | first | .key) as $tg
   | $ai > $lane_max and $ai < $tg
 ' "$work_dir/runtime.json" >/dev/null
 
-jq -e '([.route.rules[] | select(.outbound == "ai-route" and ((.domain_suffix // []) | index("openai.com")) and ((.domain_suffix // []) | index("anthropic.com")))] | length) == 1' "$work_dir/runtime.json" >/dev/null
+# A lane that a person chose stays that lane; the same lane asked by this
+# host's own TLS edge obeys the country guard.
+jq -e '
+  (.route.rules | to_entries | map(select(.value.outbound == "ai-route" and .value.inbound != null))) as $own
+  | ($own | length) == 1
+  and $own[0].value.source_ip_cidr == ["127.0.0.0/8","::1/128"]
+  and ($own[0].value.inbound | sort) == ["lan-de-http","lan-fi-http","lan-us-http","lan-world-http"]
+  and ($own[0].value.domain_suffix | index("claudeusercontent.com")) != null
+  and $own[0].key < (.route.rules | to_entries | map(select(.value.inbound == ["lan-fi-http"])) | first | .key)
+' "$work_dir/runtime.json" >/dev/null
+
+# Rendering an already rendered config changes nothing.
+bash "$runtime_configurer" "$work_dir/runtime.json" "$work_dir/runtime-again.json" true 12555 us-regional true 3127 us-regional true 3128 de-regional true 3126 fi-helsinki true 3130 direct true 3125 world-auto "$work_dir/proxy-users.json" true
+cmp <(jq -S . "$work_dir/runtime.json") <(jq -S . "$work_dir/runtime-again.json")
+
+for mutation in '.outbounds |= map(if .tag == "ai-route" then .default = "fi-helsinki" else . end)' \
+  '.route.rules |= map(select(.inbound != ["ai-block-in"]))' '.inbounds |= map(select(.tag != "ai-block-in"))'; do
+  jq "$mutation" "$work_dir/runtime.json" >"$work_dir/runtime-open.json"
+  if SING_BOX_BIN="$work_dir/sing-box" bash "$validator" "$work_dir/runtime-open.json" 23128 de-regional us-regional true 3127 us-regional true 3128 de-regional true 3126 fi-helsinki true 3130 direct true 3125 world-auto true >/dev/null 2>&1; then
+    printf 'validator accepted an AI route without its guard: %s\n' "$mutation" >&2
+    exit 1
+  fi
+done
+
+jq -e '([.route.rules[] | select(.outbound == "ai-route" and .inbound == null and ((.domain_suffix // []) | index("openai.com")) and ((.domain_suffix // []) | index("anthropic.com")))] | length) == 1' "$work_dir/runtime.json" >/dev/null
 
 bash "$runtime_configurer" "$work_dir/generated.json" "$work_dir/runtime-noai.json" true 12555 us-regional true 3127 us-regional true 3128 de-regional true 3126 fi-helsinki true 3130 direct true 3125 world-auto "$work_dir/proxy-users.json" false
 
@@ -126,6 +150,7 @@ jq -e '
   and (.experimental.clash_api.external_controller == "127.0.0.1:9095")
   and ([.outbounds[] | select(.tag == "telegram-route" and .interrupt_exist_connections == false)] | length) == 1
   and ([.route.rules[] | select(.outbound == "ai-route")] | length) == 0
+  and ([.inbounds[], .outbounds[] | select(.tag | startswith("ai-block"))] | length) == 0
 ' "$work_dir/runtime-noai.json" >/dev/null
 
 printf 'transport auto-selection contract: PASS (ai-route selector, clash api, rule order, disabled path)\n'

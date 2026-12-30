@@ -61,7 +61,7 @@ LAN_WORLD_PROXY_ENABLED="$(option lan_world_proxy_enabled true)"
 LAN_WORLD_PROXY_PORT="$(option lan_world_proxy_port 3125)"
 LAN_WORLD_PROXY_OUTBOUND_TAG="$(option lan_world_proxy_outbound_tag world-auto)"
 AI_ROUTE_ENABLED="$(option ai_route_enabled true)"
-AI_DOMAINS_CSV="$(option ai_domains_csv openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com)"
+AI_DOMAINS_CSV="$(option ai_domains_csv openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com,claudeusercontent.com)"
 TELEGRAM_TCP_OUTBOUND_TAG="$(option telegram_tcp_outbound_tag "")"
 SMART_DNS_SYNC_URL="$(option smartdns_sync_url http://192.168.2.100:30130/api/internal/smart-dns/clients)"
 

@@ -15,6 +15,14 @@ SERVFAIL/REFUSED, or has invalid transaction/question/wire data. TLS verifies
 the provider name associated with the configured literal IP. A real fallback
 query records health; no extra per-query health probe delays the answer.
 Private LAN/Tailscale/reverse names retain the external-fallback exclusion.
+Deployment-owned zones are configured separately with `privateDnsSuffixes` in
+`SMART_DNS_CONFIG`, for example `"privateDnsSuffixes": ["private.example"]`.
+The setting protects each listed zone and all of its subdomains. It accepts DNS
+suffixes, not URLs or wildcard patterns; matching ignores case and a trailing
+root dot. Its default is an empty list, so no operator-owned domain is compiled
+into the resolver. Project `routing.privateDnsSuffixes` from the private
+infrastructure configuration when generating the resolver config. Restart the
+resolver to apply a changed list; a policy-only SIGHUP does not alter it.
 NXDOMAIN and NOERROR/NODATA are answers and do not trigger recovery.
 
 Queries and connections have bounded admission. Direct DNS and proxied DoH

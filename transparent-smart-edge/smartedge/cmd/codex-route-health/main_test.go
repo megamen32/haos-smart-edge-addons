@@ -1,32 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
 
-func TestProbeClassifiesDirectionalStall(t *testing.T) {
-	cases := []struct {
-		code, sent, exit int
-		want             string
-	}{
-		{401, probeBytes, 0, "pass"}, {401, 212835, 0, "inconclusive"}, {0, 212835, 28, "stall"},
-		{100, 212835, 28, "stall"}, {0, probeBytes, 28, "inconclusive"}, {0, 0, 28, "inconclusive"},
-		{429, 212835, 0, "inconclusive"}, {503, probeBytes, 0, "inconclusive"}, {403, probeBytes, 0, "inconclusive"}, {401, probeBytes, 28, "inconclusive"},
-	}
-	for _, v := range cases {
-		if got := classify(v.code, v.sent, v.exit); got != v.want {
-			t.Errorf("%+v: %s", v, got)
-		}
-	}
+func TestSyntheticProbePayload(t *testing.T) {
 	b, err := payloadForProbe()
 	if err != nil || len(b) != probeBytes || !json.Valid(b) {
 		t.Fatal("invalid fixed-size synthetic JSON", len(b), err)
@@ -44,6 +34,88 @@ func TestValidatePinnedMembers(t *testing.T) {
 	}
 }
 
+// These wire structs are test observations only; all decisions come from Rust.
+type laneState struct {
+	Checked       int64  `json:"checked"`
+	Result        string `json:"result"`
+	Bytes         int    `json:"bytes"`
+	HTTP          int    `json:"http"`
+	Port          int    `json:"port"`
+	Failures      int    `json:"failures"`
+	Successes     int    `json:"successes"`
+	Quarantined   bool   `json:"quarantined"`
+	LastPass      int64  `json:"last_pass"`
+	CheckedAtMS   int64  `json:"checked_at_ms,omitempty"`
+	LastPassMS    int64  `json:"last_pass_ms,omitempty"`
+	LastAttemptMS int64  `json:"last_attempt_ms,omitempty"`
+	LastSampleID  string `json:"last_sample_id,omitempty"`
+}
+type history struct {
+	Lanes       map[string]laneState `json:"lanes"`
+	Parent      string               `json:"parent"`
+	Selected    string               `json:"selected"`
+	Generation  string               `json:"generation"`
+	ChangedAt   int64                `json:"changed_at"`
+	LastRoundID string               `json:"last_round_id,omitempty"`
+	Pending     json.RawMessage      `json:"pending"`
+}
+
+var realPlannerOnce sync.Once
+var realPlannerPath string
+var realPlannerError error
+
+func useRealPlanner(t *testing.T) {
+	t.Helper()
+	realPlannerOnce.Do(func() {
+		realPlannerPath = os.Getenv("BEZ_PLAN_TEST_BIN")
+		if realPlannerPath != "" {
+			return
+		}
+		root, err := os.Getwd()
+		if err != nil {
+			realPlannerError = err
+			return
+		}
+		for {
+			manifest := filepath.Join(root, "rust", "bez-autoheal", "Cargo.toml")
+			if _, err := os.Stat(manifest); err == nil {
+				command := exec.Command("cargo", "+1.82.0", "build", "--locked", "--manifest-path", manifest, "-p", "bez-plan", "--message-format=json", "--jobs=1")
+				var stderr bytes.Buffer
+				command.Stderr = &stderr
+				data, err := command.Output()
+				if err != nil {
+					realPlannerError = fmt.Errorf("real Rust planner build: %w: %s", err, stderr.String())
+					return
+				}
+				for _, line := range bytes.Split(data, []byte("\n")) {
+					var message struct {
+						Reason     string
+						Executable string
+						Target     struct{ Name string }
+					}
+					if json.Unmarshal(line, &message) == nil && message.Reason == "compiler-artifact" && message.Target.Name == "bez-plan" && message.Executable != "" {
+						realPlannerPath = message.Executable
+					}
+				}
+				if realPlannerPath == "" {
+					realPlannerError = fmt.Errorf("cargo did not return planner executable")
+				}
+				return
+			}
+			next := filepath.Dir(root)
+			if next == root {
+				realPlannerError = fmt.Errorf("cannot locate shared Rust planner source")
+				return
+			}
+			root = next
+		}
+	})
+	if realPlannerError != nil {
+		t.Fatal(realPlannerError)
+	}
+	t.Setenv("BEZ_PLAN_BIN", realPlannerPath)
+}
+
 type testController struct {
 	t                   *testing.T
 	p                   paths
@@ -56,6 +128,7 @@ type testController struct {
 }
 
 func newController(t *testing.T) *testController {
+	useRealPlanner(t)
 	dir := t.TempDir()
 	h := &testController{t: t, p: paths{filepath.Join(dir, "ports"), filepath.Join(dir, "light"), filepath.Join(dir, "state"), filepath.Join(dir, "runtime")}, parentNow: "backup", codexNow: parent, response: map[int]string{19087: "pass", 19088: "pass"}, seen: map[int]int{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +183,16 @@ func (h *testController) obs(port int) observation {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.seen[port]++
-	return observation{Checked: time.Now().Unix(), Result: h.response[port]}
+	o := observation{CheckedAtMS: time.Now().UnixMilli()}
+	switch h.response[port] {
+	case "pass":
+		o.HTTP, o.Bytes = 401, probeBytes
+	case "stall":
+		o.HTTP, o.Bytes, o.ExitCode = 0, 212835, 28
+	default:
+		o.HTTP, o.Bytes = 503, probeBytes
+	}
+	return o
 }
 func (h *testController) round() {
 	h.t.Helper()
@@ -135,12 +217,19 @@ func (h *testController) age() {
 	s := h.read()
 	for k, v := range s.Lanes {
 		v.Checked -= 40
+		v.CheckedAtMS -= 40000
+		v.LastAttemptMS -= 40000
 		if v.LastPass > 0 {
 			v.LastPass -= 40
+			v.LastPassMS -= 40000
 		}
 		s.Lanes[k] = v
 	}
-	if err := save(h.p.state, s); err != nil {
+	data, err := json.Marshal(s)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := save(h.p.state, data); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -224,20 +313,6 @@ func TestMissingControlAndInvalidatedTopology(t *testing.T) {
 		t.Fatal("retained override after losing verified snapshot")
 	}
 }
-func TestPreferFasterQualifiedStandbyAcrossRegions(t *testing.T) {
-	now := time.Now()
-	s := observation{Checked: now.Unix(), Result: "pass"}
-	p := map[string]int{"current": 19081, "us": 19082, "de": 19083}
-	l := lightState{true, true, "current", map[string]lightLane{"current": {"US", 30, 2}, "us": {"US", 200, 2}, "de": {"DE", 80, 2}}, nil}
-	h := history{Lanes: map[string]laneState{"current": {observation: observation{Checked: now.Unix(), Result: "stall"}, Quarantined: true}, "us": {observation: s}, "de": {observation: s}}}
-	if decision("current", parent, l, p, h, now) != "de" {
-		t.Fatal("slower US standby selected before qualified DE")
-	}
-	delete(l.Lanes, "de")
-	if decision("current", parent, l, p, h, now) != "us" {
-		t.Fatal("remaining healthy standby was unavailable")
-	}
-}
 func TestRefreshIsSingleFlight(t *testing.T) {
 	h := newController(t)
 	started := make(chan struct{})
@@ -265,7 +340,7 @@ func TestCurlCommandHasPinnedSyntheticRequest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if o := probe(19087); o.Result != "pass" {
+	if o := probe(19087); o.HTTP != 401 || o.Bytes != probeBytes || o.ExitCode != 0 {
 		t.Fatal(o)
 	}
 	args, err := os.ReadFile(output)
@@ -297,5 +372,77 @@ func TestRefreshHoldsQualifiedLeafDuringProviderCapacity(t *testing.T) {
 	h.round()
 	if h.codexNow != "backup" || len(h.writes) != initial {
 		t.Fatal("qualified leaf lost during capacity")
+	}
+}
+
+func TestPlannerFailureCannotChooseOrProbe(t *testing.T) {
+	h := newController(t)
+	h.codexNow = "backup"
+	t.Setenv("BEZ_PLAN_BIN", filepath.Join(t.TempDir(), "missing-planner"))
+	if err := run(h.p, h.c, true, h.obs); err == nil {
+		t.Fatal("missing engine reported success")
+	}
+	if h.codexNow != "backup" || len(h.writes) != 0 || len(h.seen) != 0 {
+		t.Fatal("engine failure caused an effect")
+	}
+}
+func TestProbesRequireDurableRustReservation(t *testing.T) {
+	h := newController(t)
+	if err := run(h.p, h.c, true, func(port int) observation {
+		state := h.read()
+		if len(state.Pending) == 0 || string(state.Pending) == "null" {
+			t.Error("probe started before durable reservation")
+		}
+		return h.obs(port)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestSelectorChangeDuringProbeIsNotOverwritten(t *testing.T) {
+	h := newController(t)
+	var once sync.Once
+	if err := run(h.p, h.c, true, func(port int) observation {
+		once.Do(func() { h.mu.Lock(); h.codexNow = "cf"; h.mu.Unlock() })
+		return h.obs(port)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.codexNow != "cf" || len(h.writes) != 0 {
+		t.Fatal("concurrent selector change overwritten")
+	}
+}
+
+func TestOpaqueStateAndSnapshotsRefuseSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+	external := filepath.Join(dir, "external")
+	if err := os.WriteFile(external, []byte(`{"preserve":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "linked-state")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(link); err == nil {
+		t.Fatal("followed state symlink")
+	}
+	if err := save(link, json.RawMessage(`{"new":true}`)); err == nil {
+		t.Fatal("replaced foreign state link")
+	}
+	data, _ := os.ReadFile(external)
+	if string(data) != `{"preserve":true}` {
+		t.Fatal("foreign state target changed")
+	}
+	fifo := filepath.Join(dir, "snapshot-pipe")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFresh(fifo, time.Now()); err == nil {
+		t.Fatal("accepted nonregular snapshot")
+	}
+	if _, err := loadState(fifo); err == nil {
+		t.Fatal("accepted nonregular state")
+	}
+	if err := save(fifo, json.RawMessage(`{}`)); err == nil {
+		t.Fatal("replaced nonregular state")
 	}
 }

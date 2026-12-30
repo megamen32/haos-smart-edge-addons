@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,49 +23,73 @@ import (
 )
 
 const (
-	parent      = "openai-us-route"
-	selector    = "openai-codex-route"
-	targetURL   = "https://chatgpt.com/backend-api/codex/responses"
-	probeBytes  = 650000
-	interval    = 5 * time.Minute
-	minInterval = 30 * time.Second
-	maxAge      = 3 * interval
+	parent     = "openai-us-route"
+	selector   = "openai-codex-route"
+	targetURL  = "https://chatgpt.com/backend-api/codex/responses"
+	probeBytes = 650000
+	interval   = 5 * time.Minute
+	maxAge     = 3 * interval
 )
 
 var validTag = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 type lightLane struct {
-	Country string
-	EWMA    int `json:"ewma_ms"`
-	OK      int `json:"ok_streak"`
+	Country string `json:"country"`
+	EWMA    int    `json:"ewma_ms"`
+	OK      int    `json:"ok_streak"`
 }
 type lightState struct {
-	Available    bool
-	Verified     bool `json:"selection_verified"`
-	Chosen       string
-	Lanes        map[string]lightLane
-	PreserveLeaf map[string]bool `json:"preserve_leaf,omitempty"`
+	Available    bool                 `json:"available"`
+	Verified     bool                 `json:"selection_verified"`
+	Chosen       string               `json:"chosen"`
+	Lanes        map[string]lightLane `json:"lanes"`
+	PreserveLeaf map[string]bool      `json:"preserve_leaf,omitempty"`
 }
 type observation struct {
-	Checked int64  `json:"checked"`
-	Result  string `json:"result"`
-	Bytes   int    `json:"bytes"`
-	HTTP    int    `json:"http"`
+	CheckedAtMS int64 `json:"checked_at_ms"`
+	Bytes       int   `json:"bytes"`
+	HTTP        int   `json:"http"`
+	ExitCode    int   `json:"exit_code"`
 }
-type laneState struct {
+type candidate struct {
+	ID   string `json:"id"`
+	Port int    `json:"port"`
+}
+type plannedProbe struct {
+	ID       string `json:"id"`
+	Port     int    `json:"port"`
+	SampleID string `json:"sample_id"`
+	Kind     string `json:"kind"`
+}
+type sample struct {
+	ID       string `json:"id"`
+	SampleID string `json:"sample_id"`
 	observation
-	Port        int   `json:"port"`
-	Failures    int   `json:"failures"`
-	Successes   int   `json:"successes"`
-	Quarantined bool  `json:"quarantined"`
-	LastPass    int64 `json:"last_pass,omitempty"`
 }
-type history struct {
-	Lanes      map[string]laneState `json:"lanes"`
-	Parent     string               `json:"parent"`
-	Selected   string               `json:"selected"`
-	Generation string               `json:"generation"`
-	ChangedAt  int64                `json:"changed_at"`
+type planRequest struct {
+	Family        string          `json:"family"`
+	SchemaVersion int             `json:"schema_version"`
+	Operation     string          `json:"operation"`
+	NowMS         int64           `json:"now_ms"`
+	RoundID       string          `json:"round_id"`
+	Generation    string          `json:"generation"`
+	SnapshotValid bool            `json:"snapshot_valid"`
+	Current       string          `json:"current"`
+	ParentCurrent *string         `json:"parent_current"`
+	Candidates    []candidate     `json:"candidates"`
+	Light         *lightState     `json:"light"`
+	Refresh       bool            `json:"refresh"`
+	State         json.RawMessage `json:"state"`
+	Samples       []sample        `json:"samples"`
+}
+type planResponse struct {
+	Family        string          `json:"family"`
+	SchemaVersion int             `json:"schema_version"`
+	Action        string          `json:"action"`
+	Selected      string          `json:"selected"`
+	Reason        string          `json:"reason"`
+	Probes        []plannedProbe  `json:"probes"`
+	State         json.RawMessage `json:"state"`
 }
 type paths struct{ candidates, light, state, runtime string }
 type clash struct {
@@ -119,7 +142,7 @@ func (c clash) selectLeaf(tag string) error {
 	return nil
 }
 func readFresh(path string, now time.Time) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -128,15 +151,18 @@ func readFresh(path string, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fi.Size() > 65536 || now.Sub(fi.ModTime()) > maxAge || now.Before(fi.ModTime().Add(-time.Second)) {
+	if !fi.Mode().IsRegular() || fi.Size() > 65536 || now.Sub(fi.ModTime()) > maxAge || now.Before(fi.ModTime().Add(-time.Second)) {
 		return nil, errors.New("stale or invalid health snapshot")
 	}
 	return io.ReadAll(io.LimitReader(f, 65537))
 }
 func generation(runtime string) (string, error) {
-	fi, err := os.Stat(runtime)
+	fi, err := os.Lstat(runtime)
 	if err != nil {
 		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errors.New("runtime generation is not a regular file")
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -183,20 +209,6 @@ func portsFrom(data []byte, g group) (map[string]int, error) {
 	}
 	return ports, nil
 }
-func readLight(data []byte, actual string) (lightState, bool) {
-	var l lightState
-	err := json.Unmarshal(data, &l)
-	return l, err == nil && l.Available && l.Verified && l.Chosen == actual && l.Lanes[actual].OK > 0
-}
-func classify(code, sent, exit int) string {
-	if code == 401 && sent == probeBytes && exit == 0 {
-		return "pass"
-	}
-	if (code == 0 || code == 100) && (exit == 28 || exit == 55 || exit == 56) && sent > 0 && sent < probeBytes {
-		return "stall"
-	}
-	return "inconclusive"
-}
 func payloadForProbe() ([]byte, error) {
 	// High-entropy printable content also exercises transports that compress their tunnel.
 	const prefix = `{"input":"`
@@ -216,7 +228,7 @@ func probe(port int) observation {
 	// Fixed synthetic JSON. No API key, cookies, user content, redirects, retries or curlrc.
 	payload, err := payloadForProbe()
 	if err != nil {
-		return observation{Checked: time.Now().Unix(), Result: "inconclusive"}
+		return observation{CheckedAtMS: time.Now().UnixMilli(), ExitCode: -1}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
@@ -231,133 +243,242 @@ func probe(port int) observation {
 			exit = e.ExitCode()
 		}
 	}
-	obs := observation{Checked: time.Now().Unix(), Result: "inconclusive"}
-	if n, _ := fmt.Sscan(string(out), &obs.HTTP, &obs.Bytes); n == 2 {
-		obs.Result = classify(obs.HTTP, obs.Bytes, exit)
+	obs := observation{CheckedAtMS: time.Now().UnixMilli(), ExitCode: exit}
+	if n, _ := fmt.Sscan(string(out), &obs.HTTP, &obs.Bytes); n != 2 || obs.HTTP < 0 || obs.HTTP > 599 || obs.Bytes < 0 || obs.Bytes > probeBytes {
+		obs.HTTP, obs.Bytes, obs.ExitCode = 0, 0, -1
 	}
 	return obs
 }
-func record(prev laneState, obs observation, port int) laneState {
-	prev.observation = obs
-	prev.Port = port
-	switch obs.Result {
-	case "pass":
-		prev.LastPass = obs.Checked
-		prev.Failures = 0
-		prev.Successes = min(2, prev.Successes+1)
-		if prev.Successes >= 2 {
-			prev.Quarantined = false
-		}
-	case "stall":
-		prev.Successes = 0
-		prev.Failures = min(2, prev.Failures+1)
-		if prev.Failures >= 2 {
-			prev.Quarantined = true
-		}
+
+const plannerLimit = 256 * 1024
+
+type boundedOutput struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.Len() {
+		return 0, errors.New("planner output exceeds limit")
+	}
+	return b.Buffer.Write(p)
+}
+
+// The subprocess is the shared Rust decision engine. Go owns only observations,
+// durable reservations, allowed local effects and readback.
+func requestPlan(request planRequest) (planResponse, error) {
+	var out planResponse
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return out, err
+	}
+	if len(payload) > plannerLimit {
+		return out, errors.New("planner input exceeds limit")
+	}
+	binary := os.Getenv("BEZ_PLAN_BIN")
+	if binary == "" {
+		binary = "/usr/bin/bez-plan"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "infrastructure-plan", "--json")
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = bytes.NewReader(payload)
+	stdout, stderr := boundedOutput{limit: plannerLimit}, boundedOutput{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err = cmd.Run(); err != nil {
+		return out, fmt.Errorf("shared planner failed: %w", err)
+	}
+	decoder := json.NewDecoder(&stdout)
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&out); err != nil {
+		return out, fmt.Errorf("invalid planner result: %w", err)
+	}
+	var trailing any
+	if decoder.Decode(&trailing) != io.EOF {
+		return out, errors.New("planner returned trailing data")
+	}
+	if out.Family != "codex_route" || out.SchemaVersion != 1 || !json.Valid(out.State) || len(out.State) == 0 || out.State[0] != '{' {
+		return out, errors.New("unexpected planner result contract")
+	}
+	switch out.Action {
+	case "hold", "probe", "select", "delegate":
 	default:
-		prev.Successes = 0
-		prev.Failures = 0
+		return out, errors.New("unsupported planner action")
 	}
-	return prev
-}
-func fresh(l laneState, now time.Time) bool {
-	age := now.Sub(time.Unix(l.Checked, 0))
-	return age >= 0 && age <= maxAge
-}
-func passing(l laneState, now time.Time) bool {
-	return l.Result == "pass" && !l.Quarantined && fresh(l, now)
-}
-func ranked(l lightState, ports map[string]int, h history, now time.Time) []string {
-	var out []string
-	for t := range ports {
-		if l.Lanes[t].OK > 0 {
-			out = append(out, t)
+	if out.Action == "hold" || out.Action == "probe" {
+		if out.Selected != request.Current {
+			return out, errors.New("non-effect plan changed target")
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		// Prefer another proven exit over repeatedly retrying one that just stalled.
-		bad := func(t string) bool {
-			s := h.Lanes[t]
-			return fresh(s, now) && (s.Result == "stall" || s.Result == "inconclusive" || s.Quarantined)
+	if out.Action == "delegate" && out.Selected != parent {
+		return out, errors.New("invalid parent delegation")
+	}
+	allowed := map[string]int{}
+	for _, c := range request.Candidates {
+		allowed[c.ID] = c.Port
+	}
+	if out.Action == "select" && allowed[out.Selected] == 0 {
+		return out, errors.New("planner target is not in verified topology")
+	}
+	if out.Action != "probe" && len(out.Probes) != 0 {
+		return out, errors.New("unexpected probes on terminal plan")
+	}
+	if out.Action == "probe" {
+		expectedKind, maximum := "initial", 2
+		if request.Operation == "observe" {
+			expectedKind, maximum = "confirm", 1
 		}
-		if bad(a) != bad(b) {
-			return !bad(a)
+		if len(out.Probes) == 0 || len(out.Probes) > maximum {
+			return out, errors.New("invalid bounded probe plan")
 		}
-		x, y := l.Lanes[a], l.Lanes[b]
-		if x.EWMA != y.EWMA {
-			return x.EWMA < y.EWMA
-		}
-		return a < b
-	})
-	return out
-}
-func pair(primary, actual string, eligible []string, h history, now time.Time) []string {
-	if actual != parent && actual != primary && hold(h.Lanes[actual], now) {
-		for _, t := range eligible {
-			if t == actual {
-				return []string{primary, t}
+		seen := map[string]bool{}
+		for _, p := range out.Probes {
+			if allowed[p.ID] != p.Port || p.Port <= 18100 || p.Kind != expectedKind || p.SampleID == "" || len(p.SampleID) > 256 || seen[p.SampleID] {
+				return out, errors.New("planner probe is outside verified topology")
 			}
+			seen[p.SampleID] = true
 		}
 	}
-	for _, t := range eligible {
-		if t != primary {
-			return []string{primary, t}
-		}
-	}
-	return []string{primary}
+	return out, nil
 }
-func hold(l laneState, now time.Time) bool {
-	age := now.Sub(time.Unix(l.LastPass, 0))
-	return !l.Quarantined && l.LastPass > 0 && age >= 0 && age < maxAge
-}
-func decision(primary, actual string, l lightState, ports map[string]int, h history, now time.Time) string {
-	p := h.Lanes[primary]
-	if passing(p, now) {
-		return primary
+
+func regularStateDestination(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
 	}
-	if !p.Quarantined || !fresh(p, now) {
-		// Once qualified, hold a working Codex exit while a newly selected parent is tested.
-		if actual != parent && ports[actual] != 0 && l.Lanes[actual].OK > 0 && hold(h.Lanes[actual], now) {
-			return actual
-		}
-		return parent
-	}
-	for _, tag := range ranked(l, ports, h, now) {
-		if tag != primary && passing(h.Lanes[tag], now) {
-			return tag
-		}
-	}
-	// Provider-wide errors supply no comparative evidence to change a working override.
-	if actual != parent && ports[actual] != 0 && l.Lanes[actual].OK > 0 {
-		a := h.Lanes[actual]
-		if hold(a, now) {
-			return actual
-		}
-	}
-	return parent
-}
-func save(path string, h history) error {
-	b, err := json.Marshal(h)
 	if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("state destination is not a regular file")
+	}
+	return nil
+}
+func save(path string, state json.RawMessage) error {
+	if err := regularStateDestination(path); err != nil {
+		return err
+	}
+	if len(state) > plannerLimit || !json.Valid(state) {
+		return errors.New("invalid shared planner state")
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".codex-upload-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(b); err != nil {
+	if _, err = tmp.Write(state); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err = regularStateDestination(path); err != nil {
+		return err
+	}
+	directory, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return directory.Sync()
+}
+func loadState(path string) (json.RawMessage, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > plannerLimit {
+		return nil, errors.New("invalid saved planner state file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, plannerLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > plannerLimit || !json.Valid(data) {
+		return nil, errors.New("invalid saved planner state JSON")
+	}
+	return data, nil
+}
+
+// Snapshot validation belongs to the I/O boundary. Invalid evidence is passed
+// to the core; it never triggers a locally invented fallback decision.
+func capture(p paths, c clash, g group, now time.Time) (planRequest, string) {
+	r := planRequest{Family: "codex_route", SchemaVersion: 1, Current: g.Now, NowMS: now.UnixMilli(), Candidates: []candidate{}, Samples: []sample{}}
+	raw, err := readCandidates(p, now)
+	if err != nil {
+		return r, "invalid"
+	}
+	gen, entries, _ := bytes.Cut(raw, []byte("\n"))
+	r.Generation = string(gen)
+	ports, err := portsFrom(entries, g)
+	if err != nil {
+		return r, "invalid"
+	}
+	for id, port := range ports {
+		r.Candidates = append(r.Candidates, candidate{id, port})
+	}
+	r.SnapshotValid = true
+	pg, err := c.group(parent)
+	if err != nil {
+		return r, string(raw) + "|parent-unavailable"
+	}
+	r.ParentCurrent = &pg.Now
+	light, err := readFresh(p.light, now)
+	fingerprint := string(raw) + "|" + pg.Now + "|" + string(light)
+	if err != nil {
+		return r, fingerprint
+	}
+	var parsed lightState
+	if json.Unmarshal(light, &parsed) == nil {
+		if parsed.Lanes == nil {
+			parsed.Lanes = map[string]lightLane{}
+		}
+		r.Light = &parsed
+	}
+	return r, fingerprint
+}
+func validGroup(g group) bool {
+	if !validTag.MatchString(g.Now) || len(g.All) == 0 || len(g.All) > 33 {
+		return false
+	}
+	members := map[string]bool{}
+	for _, id := range g.All {
+		if !validTag.MatchString(id) || members[id] {
+			return false
+		}
+		members[id] = true
+	}
+	return members[parent] && members[g.Now]
+}
+func recordReadback(state json.RawMessage, actual string, now time.Time) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(state, &fields); err != nil {
+		return nil, err
+	}
+	fields["selected"], _ = json.Marshal(actual)
+	fields["changed_at"], _ = json.Marshal(now.Unix())
+	return json.Marshal(fields)
 }
 func run(p paths, c clash, refresh bool, measure func(int) observation) error {
-	lock, err := os.OpenFile(p.state+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(p.state+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
@@ -368,151 +489,95 @@ func run(p paths, c clash, refresh bool, measure func(int) observation) error {
 		}
 		return err
 	}
-	now := time.Now()
-	g, err := c.group(selector)
+	state, err := loadState(p.state)
 	if err != nil {
 		return err
 	}
-	var h history
-	if data, err := os.ReadFile(p.state); err == nil && len(data) <= 65536 {
-		_ = json.Unmarshal(data, &h)
-	}
-	if h.Lanes == nil {
-		h.Lanes = map[string]laneState{}
-	}
-
-	delegate := func() error {
-		if g.Now != parent {
-			if err := c.selectLeaf(parent); err != nil {
-				return err
-			}
-		}
-		if h.Selected != parent {
-			h.Selected = parent
-			h.ChangedAt = time.Now().Unix()
-			return save(p.state, h)
-		}
-		return nil
-	}
-	candidateData, err := readCandidates(p, now)
-	if err != nil {
-		return delegate()
-	}
-	gen, entries, _ := bytes.Cut(candidateData, []byte("\n"))
-	sameGeneration := h.Generation == string(gen)
-	if !sameGeneration {
-		h.Lanes = map[string]laneState{}
-		h.Generation = string(gen)
-	}
-	ports, err := portsFrom(entries, g)
-	if err != nil {
-		return delegate()
-	}
-	pg, err := c.group(parent)
-	if err != nil {
-		return delegate()
-	}
-	lightData, err := readFresh(p.light, now)
-	if err != nil {
-		return delegate()
-	}
-	keepQualifiedLeaf := func(light lightState, parentTag string) bool {
-		return sameGeneration && light.Chosen == parentTag && ports[parentTag] > 0 &&
-			ports[g.Now] > 0 && light.PreserveLeaf[g.Now] && h.Lanes[g.Now].Port == ports[g.Now]
-	}
-	light, ok := readLight(lightData, pg.Now)
-	if !ok && keepQualifiedLeaf(light, pg.Now) {
-		return nil
-	}
-	if !ok || ports[pg.Now] == 0 {
-		return delegate()
-	}
-	for tag, ls := range h.Lanes {
-		if ports[tag] == 0 || ports[tag] != ls.Port {
-			delete(h.Lanes, tag)
-		}
-	}
-	eligible := ranked(light, ports, h, now)
-	targets := pair(pg.Now, g.Now, eligible, h, now)
-	type sample struct {
-		tag string
-		obs observation
-	}
-	results := make(chan sample, 2)
-	n := 0
-	for _, t := range targets {
-		s := h.Lanes[t]
-		age := now.Sub(time.Unix(s.Checked, 0))
-		due := interval
-		if refresh || h.Parent != pg.Now || (s.Failures == 1 && !s.Quarantined) || (s.Successes == 1 && s.Quarantined) {
-			due = minInterval
-		}
-		if s.Checked != 0 && age >= 0 && age < due {
-			continue
-		}
-		n++
-		go func(tag string, port int) { results <- sample{tag, measure(port)} }(t, ports[t])
-	}
-	for i := 0; i < n; i++ {
-		v := <-results
-		h.Lanes[v.tag] = record(h.Lanes[v.tag], v.obs, ports[v.tag])
-	}
-	// A same-round known-good control permits an immediate, bounded second timeout check.
-	first := h.Lanes[pg.Now]
-	if first.Failures == 1 && !first.Quarantined && first.Checked >= now.Unix() && len(targets) == 2 && passing(h.Lanes[targets[1]], time.Now()) && time.Since(time.Unix(h.Lanes[targets[1]].Checked, 0)) < minInterval {
-		h.Lanes[pg.Now] = record(first, measure(ports[pg.Now]), ports[pg.Now])
-	}
-	now = time.Now()
-	// Someone may have changed the selector or its private test inbounds during the probes.
-	g2, err := c.group(selector)
+	start, err := c.group(selector)
 	if err != nil {
 		return err
 	}
-	if g2.Now != g.Now {
-		return nil
+	if !validGroup(start) {
+		return errors.New("invalid observed Codex selector")
 	}
-	updated, err := readCandidates(p, now)
-	if err != nil || !bytes.Equal(updated, candidateData) {
-		return delegate()
-	}
-	if _, err = portsFrom(entries, g2); err != nil {
-		return delegate()
-	}
-	pg2, err := c.group(parent)
-	if err != nil {
-		return delegate()
-	}
-	lightData, err = readFresh(p.light, now)
-	if err != nil {
-		return delegate()
-	}
-	light, ok = readLight(lightData, pg2.Now)
-	if !ok && keepQualifiedLeaf(light, pg2.Now) {
-		return nil
-	}
-	if !ok || ports[pg2.Now] == 0 {
-		return delegate()
-	}
-	want := decision(pg2.Now, g.Now, light, ports, h, now)
-	h.Parent = pg.Now
-	// Persist transport observations even if a transient management request fails.
-	if h.Selected != g.Now {
-		h.ChangedAt = now.Unix()
-	}
-	h.Selected = g.Now
-	if err = save(p.state, h); err != nil {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	if want != g.Now {
-		if err = c.selectLeaf(want); err != nil {
+	roundID := fmt.Sprintf("%d-%x", time.Now().UnixMilli(), nonce)
+	operation := "schedule"
+	samples := []sample{}
+	initialProbes, confirmations := 0, 0
+	for phase := 0; phase < 3; phase++ {
+		actual, err := c.group(selector)
+		if err != nil {
 			return err
 		}
-		fmt.Printf("codex upload health: %s -> %s (parent %s)\n", g.Now, want, pg2.Now)
-		h.Selected = want
-		h.ChangedAt = now.Unix()
-		return save(p.state, h)
+		if !validGroup(actual) || actual.Now != start.Now {
+			return nil
+		}
+		request, fingerprint := capture(p, c, actual, time.Now())
+		request.Operation, request.RoundID, request.Refresh = operation, roundID, refresh
+		request.State, request.Samples = state, samples
+		decision, err := requestPlan(request)
+		if err != nil {
+			return err
+		}
+		// Persist reservations and observations before any network probe or effect.
+		if err = save(p.state, decision.State); err != nil {
+			return err
+		}
+		state = decision.State
+		if decision.Action == "probe" {
+			for _, p := range decision.Probes {
+				if p.Kind == "initial" {
+					initialProbes++
+				} else {
+					confirmations++
+				}
+			}
+			if initialProbes > 2 || confirmations > 1 {
+				return errors.New("planner exceeded per-round probe budget")
+			}
+			results := make(chan sample, len(decision.Probes))
+			for _, p := range decision.Probes {
+				go func(p plannedProbe) { results <- sample{p.ID, p.SampleID, measure(p.Port)} }(p)
+			}
+			samples = make([]sample, 0, len(decision.Probes))
+			for range decision.Probes {
+				samples = append(samples, <-results)
+			}
+			operation = "observe"
+			continue
+		}
+		if decision.Action == "hold" || decision.Selected == actual.Now {
+			return nil
+		}
+		verify, err := c.group(selector)
+		if err != nil {
+			return err
+		}
+		if !validGroup(verify) || verify.Now != actual.Now {
+			return nil
+		}
+		_, latestFingerprint := capture(p, c, verify, time.Now())
+		if latestFingerprint != fingerprint {
+			return nil
+		}
+		if err := c.selectLeaf(decision.Selected); err != nil {
+			return err
+		}
+		state, err = recordReadback(state, decision.Selected, time.Now())
+		if err != nil {
+			return err
+		}
+		if err = save(p.state, state); err != nil {
+			return err
+		}
+		fmt.Printf("codex upload health: %s -> %s (%s)\n", actual.Now, decision.Selected, decision.Reason)
+		return nil
 	}
-	return nil
+	return errors.New("planner did not finish within bounded round")
 }
 func main() {
 	refresh := flag.Bool("refresh", false, "recheck the selected OpenAI route and a standby, rate limited")

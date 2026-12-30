@@ -936,12 +936,11 @@ func remainingBudget(deadline time.Time) time.Duration {
 // Otherwise nginx -> smart-edge -> nginx recirculates one ClientHello forever.
 //
 // The interface list is a snapshot, and a snapshot goes stale: on 2026-11-01
-// vpn2's public address changed from 212.192.31.128 to 2.27.194.118 while the
-// edge process had been running since 2026-09-16. The old snapshot did not
-// contain the new address, so the name that resolves to the host's own
-// address passed the guard and the edge dialled its own :443, recursing one
-// ClientHello forever at ~28 000 connections a minute. That pinned the single
-// vCPU at 88-98 % and left the name unanswered
+// a host's public address changed while the edge process had been running since
+// 2026-09-16. The old snapshot did not contain the new address, so a name that
+// resolves to the host's own address passed the guard and the edge dialled its
+// own :443, recursing one ClientHello forever at ~28 000 connections a minute.
+// That pinned the single vCPU at 88-98 % and left the name unanswered
 // (inc_4fa1420049dc4df493910cb5d375e593).
 //
 // So the check does two things. It consults a snapshot that is refreshed on a
@@ -995,7 +994,17 @@ func kernelRoutesLocally(ip net.IP) (bool, error) {
 	if !ok {
 		return false, errors.New("unexpected local address type")
 	}
-	return local.IP.Equal(ip), nil
+	if local.IP.Equal(ip) || !ip.IsPrivate() {
+		return local.IP.Equal(ip), nil
+	}
+	// Linux may select the primary LAN address when dialing a secondary address.
+	addresses, err := net.InterfaceAddrs()
+	for _, address := range addresses {
+		if network, ok := address.(*net.IPNet); ok && network.IP.Equal(ip) {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // connectWithRetry dials upstream:CONNECT_PORT up to maxRetries times.

@@ -1,18 +1,19 @@
 {
-  "version": "0.1.40",
-  "canonical_repository": "megamen32/vpn-panel-private",
-  "canonical_commit": "9e5a0517957e51719c54bab2d561479d12b9a7b8",
+  "version": "0.1.42",
+  "canonical_repository": "megamen32/vpn-panel",
+  "canonical_commit": "f90ad17b255ff9b6bcbeab4455fbcccba4a40cb3",
   "canonical_path": "deploy/haos/transparent-smart-edge-addon",
-  "canonical_tree": "34a4c65d01f236aeacba75f6f1fc68b8e49c3dee",
-  "image": "ghcr.io/megamen32/vpn-panel-haos-smart-edge:0.1.40",
+  "canonical_tree": "06a224a6f893fa7791128f6e8f8b40e0b1a3057c",
+  "image": "ghcr.io/megamen32/vpn-panel-haos-smart-edge:0.1.42",
   "packaging_files": [
     "CHANGELOG.md",
     "DOCS.md",
+    "README.md",
     "SOURCE.json"
   ],
-  "image_digest": "sha256:0478625879a1ada548e3ebbbdea8eed2cc9a43abe35fcda814530a88b1546b1c",
-  "image_arm64_digest": "sha256:5f18d23e496ce3dcbf9ce8f303618d3d2d19da29ecbc11bdd3c88881543ef272",
-  "image_config_digest": "sha256:85570b574cba5d65345e0cbcb86e95effe4f4ec0869d55cacb2389e7a0444dd6",
-  "build_run": "https://github.com/megamen32/vpn-panel-private/actions/runs/48125177242",
-  "verified_at": "2026-12-08T18:03:22.950969+00:00"
+  "image_digest": "sha256:5e892038fab5f67cb0538cccfeb996a8809ef2635258cd4c75d3d049b952421b",
+  "image_arm64_digest": "sha256:5e892038fab5f67cb0538cccfeb996a8809ef2635258cd4c75d3d049b952421b",
+  "image_config_digest": "sha256:75a3c658a1afc30b7d1aa84c304f56ab39b4ae4b255e8c301056d0324b5b5bcd",
+  "build_run": "manual arm64 build of the canonical commit with the installation's addresses applied, published with skopeo",
+  "verified_at": "2026-12-30T08:55:16.042067+00:00"
 }

@@ -35,7 +35,7 @@ func TestProxyProtocolV2ReportsTheRealClient(t *testing.T) {
 	defer server.Close()
 
 	go func() {
-		header := proxyV2Header(net.ParseIP("203.0.113.9"), net.ParseIP("192.168.2.100"))
+		header := proxyV2Header(net.ParseIP("203.0.113.9"), net.ParseIP("10.77.0.11"))
 		_, _ = client.Write(append(header, []byte("GET /dns-query HTTP/1.1\r\n\r\n")...))
 	}()
 
@@ -62,7 +62,7 @@ func TestProxyProtocolV1ReportsTheRealClient(t *testing.T) {
 	defer server.Close()
 
 	go func() {
-		_, _ = client.Write([]byte("PROXY TCP4 198.51.100.7 192.168.2.100 443 8449\r\nGET /dns-query HTTP/1.1\r\n\r\n"))
+		_, _ = client.Write([]byte("PROXY TCP4 198.51.100.7 10.77.0.11 443 8449\r\nGET /dns-query HTTP/1.1\r\n\r\n"))
 	}()
 
 	parsed, err := parseProxyHeader(server)
@@ -107,7 +107,7 @@ func TestBrokenProxyHeaderIsRejected(t *testing.T) {
 	defer server.Close()
 
 	go func() {
-		_, _ = client.Write([]byte("PROXY TCP4 not-an-address 192.168.2.100 443 8449\r\n"))
+		_, _ = client.Write([]byte("PROXY TCP4 not-an-address 10.77.0.11 443 8449\r\n"))
 	}()
 
 	if _, err := parseProxyHeader(server); err == nil {

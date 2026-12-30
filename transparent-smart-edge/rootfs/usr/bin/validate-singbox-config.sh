@@ -133,7 +133,11 @@ if ! jq -e \
             and (([.outbounds[]? | select(.tag == "ai-route")] | first | .outbounds | length) > 0)
             and (([.outbounds[]? | select(.tag == "ai-route")] | first | .outbounds | map(select(. as $m | (by_tag($m) | length) == 0)) | length) == 0)
             and (.experimental.clash_api.external_controller == $clash_api)
-            and ([.route.rules[]? | select(.outbound == "ai-route" and ((.domain_suffix // []) | index("openai.com")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == "ai-route" and .inbound == null and ((.domain_suffix // []) | index("openai.com")))] | length) == 1
+            and ([.outbounds[]? | select(.tag == "ai-route")] | first | .outbounds[0] == "ai-blocked" and .default == "ai-blocked" and (.outbounds | length) > 1)
+            and ([.outbounds[]? | select(.tag == "ai-blocked" and .type == "http" and .server == "127.0.0.1") | .server_port]
+              == [.inbounds[]? | select(.tag == "ai-block-in" and .listen == "127.0.0.1") | .listen_port])
+            and ([.route.rules[]? | select(.inbound == ["ai-block-in"] and .action == "reject")] | length) == 1
           else ([.outbounds[]? | select(.tag == "ai-route")] | length) == 0 end)' \
     "$config_path" >/dev/null; then
     printf 'sing-box config does not expose the required automatic transport groups and Telegram route\n' >&2

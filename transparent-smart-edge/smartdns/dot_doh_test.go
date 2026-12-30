@@ -129,7 +129,7 @@ func dohTestRuntime(t *testing.T, clientID, answer string) *runtime {
 	rt.staticA = map[string][]string{"example.com": {answer}}
 	rt.clients[clientID] = clientCfg{ID: clientID, Enabled: true}
 	currentConfig = &config{
-		BaseDotName:     "dns.bezrabotnyi.com",
+		BaseDotName:     "dns.example.com",
 		DefaultClientID: clientID,
 		EdgeAuth:        edgeAuth{TTLMs: 120000},
 	}
@@ -153,7 +153,7 @@ func TestDoHHostFormTakesClientFromHostHeader(t *testing.T) {
 	rt := dohTestRuntime(t, "client-1", "203.0.113.9")
 	handler := &dohServer{rt: rt}
 
-	rec := dohGet(t, handler, "/dns-query", "client-1.dns.bezrabotnyi.com")
+	rec := dohGet(t, handler, "/dns-query", "client-1.dns.example.com")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -166,7 +166,7 @@ func TestDoHBaseHostUsesDefaultClient(t *testing.T) {
 	rt := dohTestRuntime(t, "default-client", "203.0.113.10")
 	handler := &dohServer{rt: rt}
 
-	rec := dohGet(t, handler, "/dns-query", "dns.bezrabotnyi.com")
+	rec := dohGet(t, handler, "/dns-query", "dns.example.com")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -179,7 +179,7 @@ func TestDoHPathFormStillResolvesTheClient(t *testing.T) {
 	rt := dohTestRuntime(t, "client-1", "203.0.113.11")
 	handler := &dohServer{rt: rt}
 
-	rec := dohGet(t, handler, "/dns-query/client-1", "dns.bezrabotnyi.com")
+	rec := dohGet(t, handler, "/dns-query/client-1", "dns.example.com")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -202,7 +202,7 @@ func TestDoHRefusesUnknownClientHost(t *testing.T) {
 	rt := dohTestRuntime(t, "client-1", "203.0.113.13")
 	handler := &dohServer{rt: rt}
 
-	rec := dohGet(t, handler, "/dns-query", "someone-else.dns.bezrabotnyi.com")
+	rec := dohGet(t, handler, "/dns-query", "someone-else.dns.example.com")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -81,7 +80,7 @@ func validateDNSResponse(query, response []byte, allowTruncated bool) error {
 		return errors.New("trailing upstream DNS bytes")
 	}
 	if code := response[3] & 15; code == 2 || code == 5 {
-		return fmt.Errorf("upstream DNS rcode %d", code)
+		return upstreamRcodeError(code)
 	}
 	return nil
 }

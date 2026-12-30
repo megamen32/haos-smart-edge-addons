@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -68,7 +69,7 @@ func (g *upstreamGate) release(err error) {
 	if g.inflight > 0 {
 		g.inflight--
 	}
-	if err == nil {
+	if upstreamAnswered(err) {
 		g.failures = 0
 		return
 	}
@@ -95,3 +96,19 @@ func (g *upstreamGate) inflightCount() int {
 }
 
 var errUpstreamUnavailable = errors.New("upstream unavailable")
+
+// upstreamRcodeError is a refusal (SERVFAIL or REFUSED) that the upstream
+// itself sent for one name.
+type upstreamRcodeError byte
+
+func (code upstreamRcodeError) Error() string {
+	return fmt.Sprintf("upstream DNS rcode %d", byte(code))
+}
+
+// upstreamAnswered reports whether the upstream is alive: it resolved the name
+// or refused that one name. Counting refusals as an outage let a single broken
+// domain that is asked for again and again stop every other name.
+func upstreamAnswered(err error) bool {
+	var refusal upstreamRcodeError
+	return err == nil || errors.As(err, &refusal)
+}

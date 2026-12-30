@@ -142,8 +142,8 @@ func TestResolveSelectsEdgeAddressFromListenerProfile(t *testing.T) {
 	rt.defaultRoute = "direct"
 	rt.proxySuffixes = []string{"chatgpt.com"}
 	rt.edgeProfiles = map[string]*smartEdge{
-		"local":  {Enabled: true, IPv4s: []string{"192.168.2.75"}, TTL: 60},
-		"public": {Enabled: true, IPv4s: []string{"185.240.120.152"}, TTL: 60},
+		"local":  {Enabled: true, IPv4s: []string{"10.77.0.41"}, TTL: 60},
+		"public": {Enabled: true, IPv4s: []string{"192.0.2.10"}, TTL: 60},
 	}
 	rt.clients["client"] = clientCfg{ID: "client", Enabled: true}
 	currentConfig = &config{EdgeAuth: edgeAuth{TTLMs: 120000}}
@@ -153,7 +153,7 @@ func TestResolveSelectsEdgeAddressFromListenerProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, local); got != "192.168.2.75" {
+	if got := firstA(t, local); got != "10.77.0.41" {
 		t.Fatalf("local edge = %s", got)
 	}
 
@@ -161,7 +161,7 @@ func TestResolveSelectsEdgeAddressFromListenerProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, public); got != "185.240.120.152" {
+	if got := firstA(t, public); got != "192.0.2.10" {
 		t.Fatalf("public edge = %s", got)
 	}
 }
@@ -226,31 +226,31 @@ func TestStaticAAnswerPrecedesPublicRouting(t *testing.T) {
 	rt := newRuntime()
 	rt.defaultRoute = "proxy"
 	rt.staticA = map[string][]string{
-		"bezrabotnyi.com":      {"95.165.165.65"},
-		"vpn2.bezrabotnyi.com": {"2.27.194.118"},
-		"vusa.bezrabotnyi.com": {"185.240.120.152"},
+		"example.com":      {"192.0.2.17"},
+		"vpn2.example.com": {"192.0.2.15"},
+		"vusa.example.com": {"192.0.2.10"},
 	}
-	rt.staticASuffix = map[string][]string{"bezrabotnyi.com": {"95.165.165.65"}}
+	rt.staticASuffix = map[string][]string{"example.com": {"192.0.2.17"}}
 	rt.staticAExclude = map[string]bool{
-		"vpn2.bezrabotnyi.com": true,
-		"vusa.bezrabotnyi.com": true,
+		"vpn2.example.com": true,
+		"vusa.example.com": true,
 	}
 	rt.clients["public-open"] = clientCfg{ID: "public-open", Enabled: true}
 	currentConfig = &config{EdgeAuth: edgeAuth{TTLMs: 120000}}
 
-	response, err := rt.resolve(dnsAQuery("nginx-site.bezrabotnyi.com", 0x3344), "public-open", "public-udp", "203.0.113.10", "public")
+	response, err := rt.resolve(dnsAQuery("nginx-site.example.com", 0x3344), "public-open", "public-udp", "203.0.113.10", "public")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, response); got != "95.165.165.65" {
+	if got := firstA(t, response); got != "192.0.2.17" {
 		t.Fatalf("static public answer = %s", got)
 	}
-	if got := rt.staticAForName("bezrabotnyi.com"); len(got) != 1 || got[0] != "95.165.165.65" {
+	if got := rt.staticAForName("example.com"); len(got) != 1 || got[0] != "192.0.2.17" {
 		t.Fatalf("zone apex static answer = %v", got)
 	}
 	pinned := map[string]string{
-		"vpn2.bezrabotnyi.com": "2.27.194.118",
-		"vusa.bezrabotnyi.com": "185.240.120.152",
+		"vpn2.example.com": "192.0.2.15",
+		"vusa.example.com": "192.0.2.10",
 	}
 	queryID := uint16(0x4400)
 	for excluded, expected := range pinned {
@@ -276,9 +276,9 @@ func TestAntigravityUsesVUSAForPublicAndLocalEdgeForLAN(t *testing.T) {
 	rt.defaultRoute = "direct"
 	rt.vusaProxySuffixes = []string{"antigravity.google", "gweb-jetski.appspot.com"}
 	rt.edgeProfiles = map[string]*smartEdge{
-		"public": {Enabled: true, IPv4s: []string{"2.27.194.118"}, TTL: 60},
-		"vusa":   {Enabled: true, IPv4s: []string{"185.240.120.152"}, TTL: 60},
-		"local":  {Enabled: true, IPv4s: []string{"192.168.2.75"}, TTL: 60},
+		"public": {Enabled: true, IPv4s: []string{"192.0.2.15"}, TTL: 60},
+		"vusa":   {Enabled: true, IPv4s: []string{"192.0.2.10"}, TTL: 60},
+		"local":  {Enabled: true, IPv4s: []string{"10.77.0.41"}, TTL: 60},
 	}
 	rt.clients["client"] = clientCfg{ID: "client", Enabled: true}
 	currentConfig = &config{EdgeAuth: edgeAuth{TTLMs: 120000}}
@@ -288,7 +288,7 @@ func TestAntigravityUsesVUSAForPublicAndLocalEdgeForLAN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, public); got != "185.240.120.152" {
+	if got := firstA(t, public); got != "192.0.2.10" {
 		t.Fatalf("public VUSA edge = %s", got)
 	}
 
@@ -296,7 +296,7 @@ func TestAntigravityUsesVUSAForPublicAndLocalEdgeForLAN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, local); got != "192.168.2.75" {
+	if got := firstA(t, local); got != "10.77.0.41" {
 		t.Fatalf("LAN edge = %s", got)
 	}
 }
@@ -365,7 +365,7 @@ func TestPlainDNSTCPUsesLocalListenerProfile(t *testing.T) {
 	rt.defaultRoute = "direct"
 	rt.proxySuffixes = []string{"chatgpt.com"}
 	rt.edgeProfiles = map[string]*smartEdge{
-		"local": {Enabled: true, IPv4s: []string{"192.168.2.75"}, TTL: 60},
+		"local": {Enabled: true, IPv4s: []string{"10.77.0.41"}, TTL: 60},
 	}
 	rt.clients["client"] = clientCfg{ID: "client", Enabled: true}
 	currentConfig = &config{EdgeAuth: edgeAuth{TTLMs: 120000}}
@@ -388,7 +388,7 @@ func TestPlainDNSTCPUsesLocalListenerProfile(t *testing.T) {
 	if _, err := io.ReadFull(client, response); err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, response); got != "192.168.2.75" {
+	if got := firstA(t, response); got != "10.77.0.41" {
 		t.Fatalf("TCP local edge = %s", got)
 	}
 }
@@ -540,16 +540,16 @@ func TestClientFromSNIRefusesUnknownIdentity(t *testing.T) {
 	t.Cleanup(func() { currentConfig.DefaultClientID = previous })
 	currentConfig.DefaultClientID = "default-client"
 
-	if id, ok := clientFromSNI("", "dns.bezrabotnyi.com"); ok {
+	if id, ok := clientFromSNI("", "dns.example.com"); ok {
 		t.Fatalf("empty SNI must not resolve to a client, got %q", id)
 	}
-	if id, ok := clientFromSNI("other.example.com", "dns.bezrabotnyi.com"); ok {
+	if id, ok := clientFromSNI("other.example.com", "dns.example.com"); ok {
 		t.Fatalf("foreign SNI must not resolve to a client, got %q", id)
 	}
-	if id, ok := clientFromSNI("dns.bezrabotnyi.com", "dns.bezrabotnyi.com"); !ok || id != "default-client" {
+	if id, ok := clientFromSNI("dns.example.com", "dns.example.com"); !ok || id != "default-client" {
 		t.Fatalf("base SNI must resolve to the default client, got %q ok=%v", id, ok)
 	}
-	if id, ok := clientFromSNI("client-1.dns.bezrabotnyi.com", "dns.bezrabotnyi.com"); !ok || id != "client-1" {
+	if id, ok := clientFromSNI("client-1.dns.example.com", "dns.example.com"); !ok || id != "client-1" {
 		t.Fatalf("client SNI must resolve to its own id, got %q ok=%v", id, ok)
 	}
 }

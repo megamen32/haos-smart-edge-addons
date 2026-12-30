@@ -16,10 +16,10 @@ func TestDoHEdgeDependsOnTheListenerProfile(t *testing.T) {
 	rt.proxyDomains["example.com"] = true
 	rt.edgeProfiles = map[string]*smartEdge{
 		"local":  {Enabled: true, IPv4: "203.0.113.1", TTL: 60},
-		"public": {Enabled: true, IPv4: "185.240.120.152", TTL: 60},
+		"public": {Enabled: true, IPv4: "192.0.2.10", TTL: 60},
 	}
 	currentConfig = &config{
-		BaseDotName:     "dns.bezrabotnyi.com",
+		BaseDotName:     "dns.example.com",
 		DefaultClientID: "client-1",
 		EdgeAuth:        edgeAuth{TTLMs: 120000},
 		DoHListen:       listenCfg{Host: "0.0.0.0", Port: 18053, Profile: "local"},
@@ -29,7 +29,7 @@ func TestDoHEdgeDependsOnTheListenerProfile(t *testing.T) {
 	local := &dohServer{rt: rt}
 	public := &dohServer{rt: rt, public: true}
 
-	localRec := dohGet(t, local, "/dns-query/client-1", "dns.bezrabotnyi.com")
+	localRec := dohGet(t, local, "/dns-query/client-1", "dns.example.com")
 	if localRec.Code != http.StatusOK {
 		t.Fatalf("local status = %d, want 200: %s", localRec.Code, localRec.Body.String())
 	}
@@ -37,12 +37,12 @@ func TestDoHEdgeDependsOnTheListenerProfile(t *testing.T) {
 		t.Fatalf("local answer = %s, want 203.0.113.1", got)
 	}
 
-	publicRec := dohGet(t, public, "/dns-query/client-1", "dns.bezrabotnyi.com")
+	publicRec := dohGet(t, public, "/dns-query/client-1", "dns.example.com")
 	if publicRec.Code != http.StatusOK {
 		t.Fatalf("public status = %d, want 200: %s", publicRec.Code, publicRec.Body.String())
 	}
-	if got := firstA(t, publicRec.Body.Bytes()); got != "185.240.120.152" {
-		t.Fatalf("public answer = %s, want 185.240.120.152", got)
+	if got := firstA(t, publicRec.Body.Bytes()); got != "192.0.2.10" {
+		t.Fatalf("public answer = %s, want 192.0.2.10", got)
 	}
 }
 

@@ -24,7 +24,7 @@ lan_world_port="${19:?missing LAN world port}"
 lan_world_outbound="${20:?missing LAN world outbound}"
 proxy_users_file="${21:?missing proxy users file}"
 ai_route_enabled="${22:?missing AI route enabled}"
-ai_domains_csv="${23:-openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com}"
+ai_domains_csv="${23:-openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com,claudeusercontent.com}"
 telegram_tcp_outbound="${24:-}"
 clash_api_address="${CLASH_API_ADDRESS:-127.0.0.1:9095}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,10 +66,11 @@ jq \
     {type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port};
   def wan_http($tag; $port):
     {type:"http",tag:$tag,listen:"0.0.0.0",listen_port:($port + 10000),users:$proxy_auth[0].users};
-  .outbounds = ((.outbounds // []) | map(select(.tag != "ai-route" and .tag != "telegram-route")))
-  | .inbounds = ((.inbounds // []) | map(select(.tag != "telegram-tproxy" and .tag != "lan-us-http" and .tag != "lan-de-http" and .tag != "lan-fi-http" and .tag != "lan-ru-http" and .tag != "wan-us-http" and .tag != "wan-de-http" and .tag != "wan-fi-http" and .tag != "wan-ru-http" and .tag != "lan-world-http" and .tag != "wan-world-http")))
+  .outbounds = ((.outbounds // []) | map(select(.tag != "ai-route" and .tag != "ai-blocked" and .tag != "telegram-route")))
+  | .inbounds = ((.inbounds // []) | map(select(.tag != "ai-block-in" and .tag != "telegram-tproxy" and .tag != "lan-us-http" and .tag != "lan-de-http" and .tag != "lan-fi-http" and .tag != "lan-ru-http" and .tag != "wan-us-http" and .tag != "wan-de-http" and .tag != "wan-fi-http" and .tag != "wan-ru-http" and .tag != "lan-world-http" and .tag != "wan-world-http")))
   | .route.rules = ((.route.rules // []) | map(select(
       ((.inbound // []) | index("telegram-tproxy")) == null
+      and ((.inbound // []) | index("ai-block-in")) == null
       and ((.inbound // []) | index("lan-us-http")) == null
       and ((.inbound // []) | index("lan-de-http")) == null
       and ((.inbound // []) | index("lan-fi-http")) == null
@@ -103,9 +104,16 @@ jq \
       | ([(.outbounds // [])[]? | .tag]) as $known_tags
       | ([$ai_candidates[] | select(. as $t | ($known_tags | index($t)) != null)]) as $ai_members
       | if ($ai_members | length) > 0 then
-          .outbounds += [{type:"selector", tag:"ai-route", outbounds:$ai_members, default:$ai_members[0],interrupt_exist_connections:false}]
+          # Closed until route-health has seen the country of a lane. The
+          # blocked outbound leads to a private inbound that rejects.
+          ([.inbounds[]?.listen_port]) as $occupied
+          | (first(range(18090; 18101) | select(. as $port | ($occupied | index($port)) == null)) // error("no free private port for the blocked AI exit")) as $block_port
+          | .outbounds += [{type:"http", tag:"ai-blocked", server:"127.0.0.1", server_port:$block_port},
+              {type:"selector", tag:"ai-route", outbounds:(["ai-blocked"] + $ai_members), default:"ai-blocked",interrupt_exist_connections:false}]
+          | .inbounds += [{type:"http", tag:"ai-block-in", listen:"127.0.0.1", listen_port:$block_port}]
           | .experimental = ((.experimental // {}) + {clash_api:{external_controller:$clash_api}})
-          | .route.rules = ([{domain_suffix:($ai_domains | split(",")), outbound:"ai-route"}] + .route.rules)
+          | .route.rules = ([{inbound:["ai-block-in"], action:"reject"},
+              {domain_suffix:($ai_domains | split(",")), outbound:"ai-route"}] + .route.rules)
         else . end
     else . end
   | if $lan_us_enabled then
@@ -132,6 +140,15 @@ jq \
       .inbounds += [lan_http("lan-ru-http"; $lan_ru_port), wan_http("wan-ru-http"; $lan_ru_port)]
       | .route.rules = ([{inbound:["lan-ru-http"],outbound:$lan_ru_outbound}] + .route.rules)
       | .route.rules = ([{inbound:["wan-ru-http"],outbound:$lan_ru_outbound}] + .route.rules)
+    else . end
+  # The TLS edge of this same host tries the lanes one by one when the guarded
+  # route gives nothing. Those attempts obey the country guard as well; a lane
+  # that a person on the LAN chose by hand stays that lane.
+  | if ([.outbounds[] | select(.tag == "ai-route")] | length) > 0 then
+      ([.inbounds[] | .tag | select(. == "lan-us-http" or . == "lan-de-http" or . == "lan-fi-http" or . == "lan-world-http")]) as $lanes
+      | if ($lanes | length) > 0 then
+          .route.rules = ([{inbound:$lanes,source_ip_cidr:["127.0.0.0/8","::1/128"],domain_suffix:($ai_domains | split(",")),outbound:"ai-route"}] + .route.rules)
+        else . end
     else . end
 ' "$source_config" >"$staged"
 

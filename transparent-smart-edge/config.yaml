@@ -1,5 +1,5 @@
 name: "Bezrabotnyi Transparent Smart Edge"
-version: "0.1.40"
+version: "0.1.42"
 slug: bezrabotnyi_transparent_smart_edge
 description: "Supervisor-managed VPN Panel SmartDNS, sing-box, and transparent TLS edge"
 url: "https://github.com/megamen32/haos-smart-edge-addons/tree/main/transparent-smart-edge"
@@ -103,8 +103,9 @@ schema:
   public_tls_key_file: "str"
 
 panel_icon: "mdi:shield-link-variant"
-# Built and published by vpn-panel-private through
-# .github/workflows/build-haos-addon.yaml. The public Store is packaging only.
+# Built from the audited public vpn-panel mirror through an explicit main
+# run of .github/workflows/build-haos-addon.yaml. Private source is canonical;
+# private Actions are disabled and the HAOS Store is packaging only.
 # No tag here: the supervisor
 # rejects a tagged image in config.yaml and appends `version:` itself.
 # it here. Leaving this unset makes the supervisor build the add-on on a VM

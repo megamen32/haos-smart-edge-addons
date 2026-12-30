@@ -982,7 +982,7 @@ func TestStaleSnapshotStillRefusesOwnAddress(t *testing.T) {
 		return nil, errors.New("should not be called")
 	}
 
-	conn, _, err := connectUpstream("tg.bezrabotnyi.com", []byte("hi"))
+	conn, _, err := connectUpstream("tg.example.com", []byte("hi"))
 	if conn != nil {
 		_ = conn.Close()
 		t.Fatal("expected no connection for a local destination")
