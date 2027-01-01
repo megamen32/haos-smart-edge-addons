@@ -118,7 +118,7 @@ func TestNonRuModePreservesExplicitDirectMatches(t *testing.T) {
 	rt.directSuffixes = []string{"ru"}
 	rt.clients["client"] = clientCfg{ID: "client", Enabled: true, Mode: "non_ru_via_proxy", DefaultRoute: "direct"}
 
-	direct, routed := rt.resolveClientRoute(&question{Name: "ya.ru"}, "client", "192.168.2.10", "local")
+	direct, routed := rt.resolveClientRoute(&question{Name: "ya.ru"}, "client", "10.77.0.10", "local")
 	if !routed {
 		t.Fatal("expected enabled client to be found")
 	}
@@ -126,7 +126,7 @@ func TestNonRuModePreservesExplicitDirectMatches(t *testing.T) {
 		t.Fatalf("explicit Russian direct route = %s, want direct", direct)
 	}
 
-	unmatchedLocal, _ := rt.resolveClientRoute(&question{Name: "example.com"}, "client", "192.168.2.10", "local")
+	unmatchedLocal, _ := rt.resolveClientRoute(&question{Name: "example.com"}, "client", "10.77.0.10", "local")
 	if unmatchedLocal != "direct" {
 		t.Fatalf("unmatched LAN route = %s, want direct", unmatchedLocal)
 	}
@@ -149,7 +149,7 @@ func TestResolveSelectsEdgeAddressFromListenerProfile(t *testing.T) {
 	currentConfig = &config{EdgeAuth: edgeAuth{TTLMs: 120000}}
 
 	query := dnsAQuery("chatgpt.com", 0x1234)
-	local, err := rt.resolve(query, "client", "udp", "192.168.2.10", "local")
+	local, err := rt.resolve(query, "client", "udp", "10.77.0.10", "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestProxyRouteFallsBackToDirectUDPAfterBothDoHFailures(t *testing.T) {
 	rt.backupResolver = resolver
 	currentConfig = &config{DirectDNS: upstreamCfg{Host: "127.0.0.1", Port: udp.LocalAddr().(*net.UDPAddr).Port, TimeoutMS: 1000}}
 
-	answer, err := rt.resolve(dnsAQuery("example.org", 0x4848), "client", "udp", "192.168.2.10", "local")
+	answer, err := rt.resolve(dnsAQuery("example.org", 0x4848), "client", "udp", "10.77.0.10", "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestAntigravityUsesVUSAForPublicAndLocalEdgeForLAN(t *testing.T) {
 		t.Fatalf("public VUSA edge = %s", got)
 	}
 
-	local, err := rt.resolve(query, "client", "udp", "192.168.2.20", "local")
+	local, err := rt.resolve(query, "client", "udp", "10.77.0.20", "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestRuntimeReloadPolicyUpdatesRoutesWithoutDroppingRuntimeState(t *testing.
 	if got := rt.routeFor("keenable.ai", "local"); got != "direct" {
 		t.Fatalf("initial route = %q, want direct", got)
 	}
-	rt.edgeAllowedIPs["192.168.2.50"] = ipEntry{Permanent: true}
+	rt.edgeAllowedIPs["10.77.0.50"] = ipEntry{Permanent: true}
 
 	writePolicyReloadConfig(t, path, []routingRule{{
 		ID: "quick:vpn:keenable.ai", Text: "keenable.ai", Match: "exact",
@@ -530,7 +530,7 @@ func TestRuntimeReloadPolicyUpdatesRoutesWithoutDroppingRuntimeState(t *testing.
 	if got := rt.routeFor("keenable.ai", "local"); got != "proxy" {
 		t.Fatalf("reloaded route = %q, want proxy", got)
 	}
-	if _, exists := rt.edgeAllowedIPs["192.168.2.50"]; !exists {
+	if _, exists := rt.edgeAllowedIPs["10.77.0.50"]; !exists {
 		t.Fatal("reload discarded active edge authorization state")
 	}
 }

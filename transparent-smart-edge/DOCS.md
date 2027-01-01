@@ -8,10 +8,13 @@ switching from staging ports to final ports, place a validated sing-box config
 at `/data/singbox.json`. The supplied importer and validator keep that file at
 mode `0600` and require the configured VLESS outbound tag.
 
-The default options use staging ports `1053` and `10443`. The active
-Bezrabotnyi topology uses DNS port `53`, edge port `443`, router address
-`192.168.2.1`, and HAOS address `192.168.2.101`. Do not select final ports until
-the old listeners are stopped and `/data/singbox.json` validates.
+The default options use staging ports `1053` and `10443`. Do not select
+final ports until the old listeners are stopped and `/data/singbox.json`
+validates. Keep your router, HAOS and peer addresses in the add-on settings.
+
+For 0.1.43, follow [Configure before updating](README.md#configure-before-updating).
+A missing required `edge_ipv4` or missing sync URL for a previously configured
+panel sync is a startup error, not a fallback to an installation address.
 
 ## LAN proxy lanes
 
@@ -47,8 +50,8 @@ preserves this target's ports, upstreams, transport and credentials, and
 requires an authenticated acknowledgement of the consumed revision. The
 resolver retains the last accepted policy privately across restarts.
 
-The normal release comes only from the canonical VPN Panel image workflow.
-`SOURCE.json` records its exact source, image digest and build run. The public
+The release is built from the public VPN Panel commit without an operator render.
+`SOURCE.json` records its exact source and image digests. The public
 Store repository retains documentation and a matching runtime source snapshot;
 it does not publish a second image or use a local hotfix Dockerfile.
 
@@ -57,10 +60,10 @@ it does not publish a second image or use a local hotfix Dockerfile.
 
 Version 0.1.40 removes the standalone-only `loopbackDnsListen` and legacy
 `publicDohListen` alias from an edge target before opening listeners. A prior
-HAOS base copied from server-100 can otherwise request both wildcard DNS and
+HAOS base copied from the standalone resolver can otherwise request both wildcard DNS and
 a separate loopback listener on port 53. The migration is saved in the app
 data volume with a private backup, including when upstreams were already
-correct. Option-driven public listeners and the standalone server-100 native
+correct. Option-driven public listeners and the native standalone
 resolver retain their own roles. Preserve app data and use the native Store
 update; copying the standalone server configuration into the edge is not a
 supported policy-delivery mechanism.

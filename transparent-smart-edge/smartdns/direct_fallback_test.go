@@ -167,7 +167,7 @@ func primaryUDPFixture(t *testing.T, rcode uint8) (upstreamCfg, func() int) {
 			if err != nil {
 				continue
 			}
-			reply := makeAResponse(buf[:n], q, []string{"192.168.2.53"}, 60)
+			reply := makeAResponse(buf[:n], q, []string{"10.77.0.53"}, 60)
 			if rcode != 0 {
 				reply = makeErrorResponse(buf[:n], rcode)
 			}
@@ -185,8 +185,8 @@ func TestPrimaryUDPSuccessSkipsFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := firstA(t, resp); got != "192.168.2.53" {
-		t.Fatalf("primary answer = %s, want 192.168.2.53", got)
+	if got := firstA(t, resp); got != "10.77.0.53" {
+		t.Fatalf("primary answer = %s, want 10.77.0.53", got)
 	}
 	if n := probes(); n != 0 {
 		t.Fatalf("probe called %d times, want 0", n)

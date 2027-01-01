@@ -108,7 +108,7 @@ type config struct {
 	Rules         []routingRule         `json:"rules"`
 	Sync          syncCfg               `json:"sync"`
 	EdgeProfiles  map[string]*smartEdge `json:"edgeProfiles"`
-	// SmartEdge is deprecated during the one-shot server-44 to server-100 migration.
+	// SmartEdge is deprecated for migrated standalone resolver configurations.
 	SmartEdge         *smartEdge `json:"smartEdge"`
 	EdgeAuth          edgeAuth   `json:"edgeAuth"`
 	EdgeUDP           edgeUDP    `json:"edgeUdp"`
@@ -441,7 +441,7 @@ func loadConfig(path string) (*config, *runtime, error) {
 		}
 		cfg.PublicDNSListen.Profile = "public"
 	}
-	// This extra plain DNS listener is opt-in. Server-100 uses it for
+	// This extra plain DNS listener is opt-in. The standalone resolver uses it for
 	// systemd-resolved; HAOS already binds the wildcard port and must not
 	// acquire another default listener on the same port.
 	if cfg.LoopbackDNSListen.Port != 0 {
@@ -1444,7 +1444,7 @@ func (d *dohServer) handleEdgeAPI(w http.ResponseWriter, r *http.Request, u *url
 
 // handleAllowListAPI: CRUD for the edge-allow-list (the in-memory store
 // that smart-edge.py/go consults via /edge-auth). Used by the VPN panel
-// (server-100) to let a user pin their current public IP for plain-UDP
+// to let a user pin their current public IP for plain-UDP
 // DNS clients (routers that can't speak DoH/DoT).
 //
 //	GET    /edge-allowlist                  → list (with optional ?clientId=)
